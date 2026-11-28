@@ -1,17 +1,16 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::Arc,
-    time::{Duration, Instant}
+    time::{Duration, Instant},
 };
 
-use crossbeam_channel::unbounded;
+use crossbeam_channel::bounded;
 use dashmap::DashMap;
 use state_game_core::{Identifier, Namespace};
 
 use crate::runtime_task::{
     event::{
-        RuntimeTaskEvent,
-        RuntimeTaskTrap, RuntimeTaskYield,
+        RuntimeTaskEvent, RuntimeTaskTrap, RuntimeTaskYield, TrapReason,
     },
     instruction::{ConcreteInstruction, FunctionIdentifier, RuntimeTaskIdentifier, Slot},
     runtime_task::RuntimeTask,
@@ -19,6 +18,7 @@ use crate::runtime_task::{
     verifier::virtual_machine_instruction_metadata::ConcreteFunctionMetadata,
 };
 
+#[non_exhaustive]
 pub struct SchedulerOption {
     /// CPU 사용률 상한 (0–100).
     /// 향후 OS 수준 CPU 측정을 붙일 자리를 예약한다.
@@ -28,7 +28,9 @@ pub struct SchedulerOption {
     /// 하나의 tick이 소비할 수 있는 최대 실행 시간.
     /// `Duration::MAX`로 설정하면 사실상 제한 없음.
     pub max_tick_duration: Duration,
-    pub _non_exhaustive: NonExhaustive,
+    /// 태스크 1회 실행(`run_until_yield_with_budget`)당 최대 명령 실행 수.
+    /// `None`이면 무제한.
+    pub max_instructions_per_run: Option<u64>,
 }
 
 impl Default for SchedulerOption {
@@ -37,12 +39,10 @@ impl Default for SchedulerOption {
             max_cpu_using: 20,
             max_ram_using: 8192,
             max_tick_duration: Duration::MAX,
-            _non_exhaustive: NonExhaustive,
+            max_instructions_per_run: Some(1_000_000),
         }
     }
 }
-
-struct NonExhaustive;
 
 // ---------------------------------------------------------------------------
 // 태스크 상태
@@ -103,7 +103,7 @@ impl Scheduler {
         global_memory: Arc<DashMap<(Namespace, Identifier), RuntimeValue>>,
         modification_namespace_list: Arc<[Namespace]>,
     ) -> Self {
-        let (log_tx, log_rx) = unbounded();
+        let (log_tx, log_rx) = bounded(4096);
         Self {
             functions,
             tasks: HashMap::new(),
@@ -132,12 +132,9 @@ impl Scheduler {
         let slot_count = metadata.slot_types.len();
 
         let id = self.alloc_task_id();
-        let (sched_tx, sched_rx) = unbounded();
 
-        let task = RuntimeTask::new(
+        let mut task = RuntimeTask::new(
             self.log_sender.clone(),
-            sched_tx,
-            sched_rx,
             id,
             instructions,
             self.global_memory.clone(),
@@ -145,9 +142,7 @@ impl Scheduler {
             slot_count,
         );
 
-        // 입력 슬롯 주입 — slot 0..N에 순서대로 기록
-        // (task가 mut이어야 하므로 insert 후 갱신)
-        let mut task = task;
+        task.input_slots = input_slots.clone();
         for (i, v) in input_slots.into_iter().enumerate() {
             if i < task.slots.len() {
                 task.slots[i] = v;
@@ -159,50 +154,63 @@ impl Scheduler {
         Some(id)
     }
 
+    /// 기존 태스크의 `output_slots` 값을 그대로 새 태스크의 `input_slots`로 전달해 등록한다.
+    pub fn spawn_from_output(
+        &mut self,
+        function_identifier: FunctionIdentifier,
+        source_task_id: RuntimeTaskIdentifier,
+    ) -> Option<RuntimeTaskIdentifier> {
+        let outputs = self.tasks.get(&source_task_id)?.output_slots.clone();
+        self.spawn(function_identifier, outputs)
+    }
+
     /// 한 tick을 실행한다.
     ///
     /// # 동작
     ///
-    /// 1. Ready 상태인 태스크를 하나씩 `run_until_yield`로 실행한다.
+    /// 1. Ready 상태인 태스크를 순차적으로 `run_until_yield_with_budget`로 실행한다.
     /// 2. 결과에 따라 상태를 전이한다.
-    ///    - `Finished`         → 태스크를 Finished로 표시하고, 자신을 기다리는
-    ///                           부모가 있으면 반환값을 전달해 Ready로 복귀시킨다.
-    ///    - `Call { .. }`      → 피호출 함수를 찾아 새 자식 태스크를 생성하고
+    ///    - `Finished`         → 태스크의 `output_slots`를 부모에게 전달하고 Ready로 복귀시킨다.
+    ///    - `Call { .. }`      → 피호출 함수를 찾아 입력 순서를 유지한 채 자식 태스크를 생성하고
     ///                           현재 태스크를 WaitingForReturn으로 표시한다.
-    ///                           피호출 함수가 없으면 Trapped로 표시한다.
-    ///    - `Return { .. }`    → 부모 태스크를 찾아 반환값을 resume_call로 주입하고
-    ///                           Ready로 복귀시킨다. 자신은 Finished로 표시한다.
-    ///    - Trap               → 태스크를 Trapped로 표시한다.
-    /// 3. `max_tick_duration`이 경과하면 나머지 Ready 태스크는 다음 tick으로 미룬다.
-    /// 4. `max_ram_using`을 초과하면(슬롯 수 근사치) tick을 중단한다.
-    ///
-    /// # 반환
-    ///
-    /// tick 실행 중 Trap이 발생한 태스크의 (id, trap) 쌍 목록.
+    ///    - `Return { .. }`    → 부모 태스크에 반환값을 주입하고 Ready로 복귀시킨다.
+    ///    - Trap               → 해당 태스크와 대기 중인 부모 태스크 체인을 모두 Trapped로 전이한다.
+    /// 3. 시간 또는 메모리 예산을 초과하면 남은 활성 태스크를 종료(Trapped) 처리한다.
     pub fn tick(&mut self, option: SchedulerOption) -> Vec<(RuntimeTaskIdentifier, RuntimeTaskTrap)> {
-        let deadline = Instant::now() + option.max_tick_duration;
-        let ram_limit_bytes: u64 = option.max_ram_using * 1024 * 1024;
+        let deadline = Instant::now().checked_add(option.max_tick_duration);
+        let ram_limit_bytes: u64 = option.max_ram_using.saturating_mul(1024 * 1024);
 
         let mut traps: Vec<(RuntimeTaskIdentifier, RuntimeTaskTrap)> = Vec::new();
 
-        // Ready 태스크 목록을 미리 수집 (borrow 분리)
-        let ready_task_identifiers: Vec<RuntimeTaskIdentifier> = self
+        let mut ready_queue: VecDeque<RuntimeTaskIdentifier> = self
             .states
             .iter()
             .filter_map(|(id, state)| matches!(state, TaskState::Ready).then_some(*id))
             .collect();
 
-        'outer: for task_id in ready_task_identifiers {
-            // ── 시간 제한 확인 ────────────────────────────────────────────────
-            if Instant::now() >= deadline {
-                break 'outer;
+        while let Some(task_id) = ready_queue.pop_front() {
+            if !matches!(self.states.get(&task_id), Some(TaskState::Ready)) {
+                continue;
             }
 
-            // ── 메모리 제한 확인 (슬롯 수 × Arc 크기 근사) ───────────────────
+            // ── 시간 제한 확인 ────────────────────────────────────────────────
+            if deadline.is_some_and(|dl| Instant::now() >= dl) {
+                self.abort_remaining_tasks(TrapReason::TimeBudgetExceeded, &mut traps);
+                break;
+            }
+
+            // ── 메모리 제한 확인 ──────────────────────────────────────────────
             if ram_limit_bytes < u64::MAX {
                 let estimated = self.estimate_ram_usage();
                 if estimated > ram_limit_bytes {
-                    break 'outer;
+                    self.abort_remaining_tasks(
+                        TrapReason::MemoryBudgetExceeded {
+                            estimated_bytes: estimated,
+                            limit_bytes: ram_limit_bytes,
+                        },
+                        &mut traps,
+                    );
+                    break;
                 }
             }
 
@@ -211,12 +219,19 @@ impl Scheduler {
                 continue;
             };
 
-            match task.run_until_yield() {
+            let yield_result =
+                task.run_until_yield_with_budget(option.max_instructions_per_run, deadline);
+
+            match yield_result {
                 // ── 정상 완료 ─────────────────────────────────────────────────
                 Ok(RuntimeTaskYield::Finished) => {
+                    let outputs = self
+                        .tasks
+                        .get(&task_id)
+                        .map(|t| t.output_slots.clone())
+                        .unwrap_or_default();
                     self.states.insert(task_id, TaskState::Finished);
-                    // 이 태스크를 기다리던 부모가 있으면 빈 결과로 재개
-                    self.resume_parent_if_waiting(task_id, vec![]);
+                    self.resume_parent_if_waiting(task_id, outputs, &mut ready_queue, &mut traps);
                 }
 
                 // ── 사용자 함수 호출 yield ────────────────────────────────────
@@ -229,28 +244,18 @@ impl Scheduler {
                         Some((metadata, instructions)) => {
                             let slot_count = metadata.slot_types.len();
                             let child_id = self.alloc_task_id();
-                            let (sched_tx, sched_rx) = unbounded();
 
-                            // 입력값을 슬롯 번호 순서대로 정렬해 주입
-                            let mut input_vec: Vec<(Slot, Arc<RuntimeValue>)> =
-                                inputs.into_iter().collect();
-                            input_vec.sort_by_key(|(slot, _)| *slot);
-                            let ordered_inputs: Vec<Arc<RuntimeValue>> =
-                                input_vec.into_iter().map(|(_, v)| v).collect();
-
-                            let child = RuntimeTask::new(
+                            let mut child = RuntimeTask::new(
                                 self.log_sender.clone(),
-                                sched_tx,
-                                sched_rx,
                                 child_id,
                                 instructions,
                                 self.global_memory.clone(),
                                 self.modification_namespace_list.clone(),
                                 slot_count,
                             );
-                            // 입력 슬롯 주입
-                            let mut child = child;
-                            for (i, v) in ordered_inputs.into_iter().enumerate() {
+
+                            child.input_slots = inputs.clone();
+                            for (i, v) in inputs.into_iter().enumerate() {
                                 if i < child.slots.len() {
                                     child.slots[i] = v;
                                 }
@@ -265,21 +270,22 @@ impl Scheduler {
                                     destination_slots,
                                 },
                             );
+                            ready_queue.push_back(child_id);
                         }
                         None => {
-                            // 호출 대상 함수를 찾지 못함 → Trap
                             let trap = RuntimeTaskTrap {
                                 trapped_position: self
                                     .tasks
                                     .get(&task_id)
                                     .map(|t| t.instruction_pointer)
                                     .unwrap_or(0),
-                                reason: crate::runtime_task::event::TrapReason::VerifierBug(
-                                    format!("DefinedCall: function {function_identifier} not found"),
-                                ),
+                                reason: TrapReason::VerifierBug(format!(
+                                    "DefinedCall: function {function_identifier} not found"
+                                )),
                             };
                             traps.push((task_id, trap.clone()));
-                            self.states.insert(task_id, TaskState::Trapped(trap));
+                            self.states.insert(task_id, TaskState::Trapped(trap.clone()));
+                            self.fail_parent_if_waiting(task_id, trap, &mut traps);
                         }
                     }
                 }
@@ -289,18 +295,28 @@ impl Scheduler {
                     function_identifier: _,
                     outputs,
                 }) => {
+                    let final_outputs = if outputs.is_empty() {
+                        self.tasks
+                            .get(&task_id)
+                            .map(|t| t.output_slots.clone())
+                            .unwrap_or_default()
+                    } else {
+                        outputs
+                    };
                     self.states.insert(task_id, TaskState::Finished);
-                    self.resume_parent_if_waiting(task_id, outputs);
+                    self.resume_parent_if_waiting(
+                        task_id,
+                        final_outputs,
+                        &mut ready_queue,
+                        &mut traps,
+                    );
                 }
 
                 // ── Trap ──────────────────────────────────────────────────────
                 Err(trap) => {
                     traps.push((task_id, trap.clone()));
-                    self.states.insert(task_id, TaskState::Trapped(trap));
-                    // 이 태스크를 기다리던 부모가 있으면 빈 결과로 재개
-                    // (부모가 오류를 감지할 수 있도록 Finished와 구분하지 않음;
-                    //  정교한 오류 전파가 필요하다면 별도 상태를 추가한다)
-                    self.resume_parent_if_waiting(task_id, vec![]);
+                    self.states.insert(task_id, TaskState::Trapped(trap.clone()));
+                    self.fail_parent_if_waiting(task_id, trap, &mut traps);
                 }
             }
         }
@@ -309,17 +325,45 @@ impl Scheduler {
     }
 
     // -----------------------------------------------------------------------
-    // 질의
+    // 질의 및 정리
     // -----------------------------------------------------------------------
 
     /// 모든 태스크가 종료(Finished 또는 Trapped) 상태인지 확인한다.
     pub fn is_idle(&self) -> bool {
-        self.states.values().all(|s| matches!(s, TaskState::Finished | TaskState::Trapped(_)))
+        self.states
+            .values()
+            .all(|s| matches!(s, TaskState::Finished | TaskState::Trapped(_)))
     }
 
     /// 특정 태스크의 슬롯 값을 읽는다.
     pub fn read_slots(&self, task_id: RuntimeTaskIdentifier) -> Option<&[Arc<RuntimeValue>]> {
         self.tasks.get(&task_id).map(|t| t.slots.as_slice())
+    }
+
+    /// 특정 태스크의 `output_slots` 값을 읽는다.
+    pub fn read_output_slots(&self, task_id: RuntimeTaskIdentifier) -> Option<&[Arc<RuntimeValue>]> {
+        self.tasks.get(&task_id).map(|t| t.output_slots.as_slice())
+    }
+
+    /// 누적된 로그 이벤트를 모두 꺼낸다.
+    pub fn drain_logs(&self) -> Vec<RuntimeTaskEvent> {
+        self._log_receiver.try_iter().collect()
+    }
+
+    /// 완료(Finished/Trapped)된 태스크와 상태 기록을 메모리에서 회수한다.
+    pub fn clear_completed(&mut self) {
+        let completed_ids: Vec<RuntimeTaskIdentifier> = self
+            .states
+            .iter()
+            .filter_map(|(id, state)| {
+                matches!(state, TaskState::Finished | TaskState::Trapped(_)).then_some(*id)
+            })
+            .collect();
+
+        for id in completed_ids {
+            self.states.remove(&id);
+            self.tasks.remove(&id);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -344,26 +388,30 @@ impl Scheduler {
         id
     }
 
-    /// 완료된 `child_id` 태스크를 기다리는 부모 태스크를 찾아 반환값을 주입하고
-    /// Ready 상태로 전이한다.
-    fn resume_parent_if_waiting(
-        &mut self,
-        child_id: RuntimeTaskIdentifier,
-        outputs: Vec<Arc<RuntimeValue>>,
-    ) {
-        // WaitingForReturn { callee_id == child_id } 인 부모를 탐색
-        let parent_id = self.states.iter().find_map(|(id, state)| {
+    fn find_waiting_parent(&self, child_id: RuntimeTaskIdentifier) -> Option<RuntimeTaskIdentifier> {
+        self.states.iter().find_map(|(id, state)| {
             if let TaskState::WaitingForReturn { callee_id, .. } = state {
                 if *callee_id == child_id {
                     return Some(*id);
                 }
             }
             None
-        });
+        })
+    }
 
-        let Some(parent_id) = parent_id else { return };
+    /// 완료된 `child_id` 태스크를 기다리는 부모 태스크를 찾아 반환값을 주입하고
+    /// Ready 상태로 전이한다.
+    fn resume_parent_if_waiting(
+        &mut self,
+        child_id: RuntimeTaskIdentifier,
+        outputs: Vec<Arc<RuntimeValue>>,
+        ready_queue: &mut VecDeque<RuntimeTaskIdentifier>,
+        traps: &mut Vec<(RuntimeTaskIdentifier, RuntimeTaskTrap)>,
+    ) {
+        let Some(parent_id) = self.find_waiting_parent(child_id) else {
+            return;
+        };
 
-        // destination_slots 추출
         let destination_slots =
             if let Some(TaskState::WaitingForReturn { destination_slots, .. }) =
                 self.states.get(&parent_id)
@@ -373,29 +421,126 @@ impl Scheduler {
                 return;
             };
 
-        // 반환값을 destination_slots에 매핑
-        let resume_map: HashMap<Slot, Arc<RuntimeValue>> = destination_slots
-            .into_iter()
-            .zip(outputs.into_iter())
-            .collect();
+        let pairs: Vec<(Slot, Arc<RuntimeValue>)> =
+            destination_slots.into_iter().zip(outputs).collect();
 
         if let Some(parent_task) = self.tasks.get_mut(&parent_id) {
-            // resume_call이 실패해도 태스크는 Ready로 표시 (검증 완료 명령 전제)
-            let _ = parent_task.resume_call(resume_map);
+            if let Err(trap) = parent_task.resume_call(pairs) {
+                traps.push((parent_id, trap.clone()));
+                self.states.insert(parent_id, TaskState::Trapped(trap.clone()));
+                self.fail_parent_if_waiting(parent_id, trap, traps);
+                return;
+            }
         }
 
         self.states.insert(parent_id, TaskState::Ready);
+        ready_queue.push_back(parent_id);
     }
 
-    /// 모든 활성 태스크의 슬롯 수 합계를 바이트 단위 RAM 사용 근사치로 반환한다.
-    ///
-    /// `RuntimeValue`의 실제 힙 크기를 측정하지 않고, 슬롯 1개당 `Arc` 포인터
-    /// 크기(8 바이트)와 작은 상수 오버헤드를 더한 값으로 근사한다.
+    /// 자식 태스크가 Trap으로 종료되었을 때, 이를 기다리는 모든 조상 태스크를 연쇄적으로 Trapped 전이한다.
+    fn fail_parent_if_waiting(
+        &mut self,
+        mut child_id: RuntimeTaskIdentifier,
+        mut cause: RuntimeTaskTrap,
+        traps: &mut Vec<(RuntimeTaskIdentifier, RuntimeTaskTrap)>,
+    ) {
+        while let Some(parent_id) = self.find_waiting_parent(child_id) {
+            let parent_ip = self
+                .tasks
+                .get(&parent_id)
+                .map(|t| t.instruction_pointer)
+                .unwrap_or(0);
+            let parent_trap = RuntimeTaskTrap {
+                trapped_position: parent_ip,
+                reason: TrapReason::ChildTaskTrapped {
+                    callee_id: child_id,
+                    cause: Box::new(cause),
+                },
+            };
+            traps.push((parent_id, parent_trap.clone()));
+            self.states.insert(parent_id, TaskState::Trapped(parent_trap.clone()));
+            child_id = parent_id;
+            cause = parent_trap;
+        }
+    }
+
+    fn abort_remaining_tasks(
+        &mut self,
+        reason: TrapReason,
+        traps: &mut Vec<(RuntimeTaskIdentifier, RuntimeTaskTrap)>,
+    ) {
+        let active_ids: Vec<RuntimeTaskIdentifier> = self
+            .states
+            .iter()
+            .filter_map(|(id, state)| {
+                matches!(state, TaskState::Ready | TaskState::WaitingForReturn { .. }).then_some(*id)
+            })
+            .collect();
+
+        for id in active_ids {
+            let ip = self.tasks.get(&id).map(|t| t.instruction_pointer).unwrap_or(0);
+            let trap = RuntimeTaskTrap {
+                trapped_position: ip,
+                reason: reason.clone(),
+            };
+            traps.push((id, trap.clone()));
+            self.states.insert(id, TaskState::Trapped(trap));
+        }
+    }
+
+    /// 활성 태스크 슬롯 및 힙 값(`String`, `PersistentVector`, `global_memory`)의 바이트 단위 RAM 사용 근사치를 반환한다.
     fn estimate_ram_usage(&self) -> u64 {
-        const BYTES_PER_SLOT: u64 = 64; // Arc + 내부 값 보수적 추정
-        self.tasks
+        const BYTES_PER_SLOT: u64 = 64;
+        let task_bytes: u64 = self
+            .tasks
             .values()
-            .map(|t| t.slots.len() as u64 * BYTES_PER_SLOT)
-            .sum()
+            .map(|t| {
+                let slot_overhead = (t.slots.len() + t.input_slots.len() + t.output_slots.len()) as u64
+                    * BYTES_PER_SLOT;
+                let value_bytes: u64 = t
+                    .slots
+                    .iter()
+                    .chain(t.input_slots.iter())
+                    .chain(t.output_slots.iter())
+                    .map(|v| estimate_value_bytes(v))
+                    .sum();
+                slot_overhead.saturating_add(value_bytes)
+            })
+            .sum();
+
+        let global_bytes: u64 = self
+            .global_memory
+            .iter()
+            .map(|entry| {
+                let (ns, id) = entry.key();
+                BYTES_PER_SLOT
+                    .saturating_add(ns.0.len() as u64)
+                    .saturating_add(id.0.len() as u64)
+                    .saturating_add(estimate_value_bytes(entry.value()))
+            })
+            .sum();
+
+        task_bytes.saturating_add(global_bytes)
+    }
+}
+
+fn estimate_value_bytes(value: &RuntimeValue) -> u64 {
+    match value {
+        RuntimeValue::Uninitialized
+        | RuntimeValue::Unit
+        | RuntimeValue::Integer(_)
+        | RuntimeValue::Float(_)
+        | RuntimeValue::Boolean(_)
+        | RuntimeValue::Char(_) => 0,
+        RuntimeValue::String(s) => s.len() as u64,
+        RuntimeValue::Option(Some(inner)) => 16u64.saturating_add(estimate_value_bytes(inner)),
+        RuntimeValue::Option(None) => 0,
+        RuntimeValue::Result(Ok(inner)) | RuntimeValue::Result(Err(inner)) => {
+            16u64.saturating_add(estimate_value_bytes(inner))
+        }
+        RuntimeValue::Vector(vec) => vec
+            .iter()
+            .map(|item| 32u64.saturating_add(estimate_value_bytes(&item)))
+            .sum(),
     }
 }

@@ -1,10 +1,9 @@
 #[cfg(test)]
 mod tests {
     use super::super::PersistentVector;
-    use super::*;
     use std::sync::Arc;
 
-    // 1. 초기 생성 및 빈 벡터 상태 검증
+    /// Verifies initial empty state invariants.
     #[test]
     fn test_new_and_empty() {
         let vec: PersistentVector<i32> = PersistentVector::new();
@@ -16,7 +15,7 @@ mod tests {
         assert_eq!(vec.get(0), None);
     }
 
-    // 2. Push 및 영속성(Persistence, 구조적 공유) 검증
+    /// Verifies structural sharing and immutability of prior versions across pushes.
     #[test]
     fn test_push_and_persistence() {
         let v0: PersistentVector<i32> = PersistentVector::new();
@@ -24,7 +23,6 @@ mod tests {
         let v2 = v1.push(Arc::new(20));
         let v3 = v2.push(Arc::new(30));
 
-        // 이전 버전의 벡터 데이터가 전혀 변경되지 않고 유지되는지 확인 (불변성 검증)
         assert_eq!(v0.len(), 0);
         assert_eq!(v1.len(), 1);
         assert_eq!(v2.len(), 2);
@@ -43,7 +41,7 @@ mod tests {
         assert_eq!(*v3.last().unwrap(), 30);
     }
 
-    // 3. 많은 원소 삽입 시 트리 레벨 확장(NODE_CAPACITY=4 초과) 검증
+    /// Verifies tree height expansion when pushing beyond leaf capacity.
     #[test]
     fn test_large_push_and_tree_expansion() {
         let mut vec = PersistentVector::new();
@@ -56,14 +54,14 @@ mod tests {
         }
 
         assert_eq!(vec.len(), count);
-        assert!(vec.height() > 0); // 트리 높이가 상향되었는지 확인
+        assert!(vec.height() > 0);
 
         for i in 0..count {
             assert_eq!(*vec.get(i).unwrap(), i);
         }
     }
 
-    // 4. 특정 인덱스 값 수정(set) 및 클로저 기반 업데이트(update) 검증
+    /// Verifies `set` and `update` immutability and out-of-bounds error handling.
     #[test]
     fn test_set_and_update() {
         let mut vec = PersistentVector::new();
@@ -71,22 +69,19 @@ mod tests {
             vec = vec.push(Arc::new(i * 10));
         }
 
-        // set 검증
         let vec_set = vec.set(5, 999).unwrap();
-        assert_eq!(*vec.get(5).unwrap(), 50); // 원본은 그대로 유지 (50)
-        assert_eq!(*vec_set.get(5).unwrap(), 999); // 새 벡터만 변경 (999)
+        assert_eq!(*vec.get(5).unwrap(), 50);
+        assert_eq!(*vec_set.get(5).unwrap(), 999);
         assert_eq!(vec_set.len(), 20);
 
-        // 범위를 벗어난 인덱스 오류 처리
         assert!(vec.set(100, 500).is_err());
 
-        // update 검증 (값 기반 계산 업데이트)
         let vec_updated = vec.update(5, |value| value + 1).unwrap();
         assert_eq!(*vec_updated.get(5).unwrap(), 51);
         assert!(vec.update(100, |value| value + 1).is_err());
     }
 
-    // 5. Pop 기능 및 트리 축소 검증
+    /// Verifies `pop` shrinking down to empty and returning `None` when empty.
     #[test]
     fn test_pop() {
         let mut vec = PersistentVector::new();
@@ -103,10 +98,10 @@ mod tests {
 
         assert_eq!(current.len(), 0);
         assert!(current.is_empty());
-        assert!(current.pop().is_none()); // 빈 벡터 pop 시 None 반환
+        assert!(current.pop().is_none());
     }
 
-    // 6. Truncate (길이 잘라내기) 및 Clear 검증
+    /// Verifies `truncate` and `clear` preserve the original version.
     #[test]
     fn test_truncate_and_clear() {
         let mut vec = PersistentVector::new();
@@ -116,7 +111,7 @@ mod tests {
 
         let truncated = vec.truncate(10);
         assert_eq!(truncated.len(), 10);
-        assert_eq!(vec.len(), 30); // 원본은 유지
+        assert_eq!(vec.len(), 30);
 
         for i in 0..10 {
             assert_eq!(*truncated.get(i).unwrap(), i);
@@ -127,7 +122,7 @@ mod tests {
         assert!(cleared.is_empty());
     }
 
-    // 7. Append, Extend, Insert, Remove 기능 검증
+    /// Verifies `append`, `insert`, and `remove`.
     #[test]
     fn test_structure_modifications() {
         let mut vec1 = PersistentVector::new();
@@ -140,26 +135,23 @@ mod tests {
             vec2 = vec2.push(Arc::new(i));
         }
 
-        // append & extend
         let appended = vec1.append(&vec2);
         assert_eq!(appended.len(), 10);
         for i in 0..10 {
             assert_eq!(*appended.get(i).unwrap(), i);
         }
 
-        // insert
-        let inserted = vec1.insert(2, 99); // [0, 1, 99, 2, 3, 4]
+        let inserted = vec1.insert(2, 99);
         assert_eq!(inserted.len(), 6);
         assert_eq!(*inserted.get(2).unwrap(), 99);
         assert_eq!(*inserted.get(3).unwrap(), 2);
 
-        // remove
-        let removed = inserted.remove(2); // 다시 99 제거 -> [0, 1, 2, 3, 4]
+        let removed = inserted.remove(2);
         assert_eq!(removed.len(), 5);
         assert_eq!(*removed.get(2).unwrap(), 2);
     }
 
-    // 8. Iter 및 DoubleEndedIterator(양방향 순회) 검증
+    /// Verifies forward, reverse (`DoubleEndedIterator`), and `ExactSizeIterator` behavior.
     #[test]
     fn test_iterators() {
         let mut vec = PersistentVector::new();
@@ -167,28 +159,24 @@ mod tests {
             vec = vec.push(Arc::new(i));
         }
 
-        // 순방향 순회
         let forward: Vec<i32> = vec.iter().map(|x| *x).collect();
         let expected: Vec<i32> = (0..25).collect();
         assert_eq!(forward, expected);
 
-        // 역방향 순회 (DoubleEndedIterator)
         let backward: Vec<i32> = vec.iter().rev().map(|x| *x).collect();
         let expected_rev: Vec<i32> = (0..25).rev().collect();
         assert_eq!(backward, expected_rev);
 
-        // IntoIterator (참조 기반)
         let into_iter_vals: Vec<i32> = (&vec).into_iter().map(|x| *x).collect();
         assert_eq!(into_iter_vals, expected);
 
-        // ExactSizeIterator 남은 개수 검증
         let mut iter = vec.iter();
         assert_eq!(iter.len(), 25);
         iter.next();
         assert_eq!(iter.len(), 24);
     }
 
-    // 9. 정렬 관련 API 세트 전체 검증
+    /// Verifies all sorting variants (`sort`, `sort_unstable`, `sort_by`, `sort_by_key`, `sort_by_cached_key`).
     #[test]
     fn test_sorting_functions() {
         let nums = vec![42, 12, 88, 3, 15, 27, 99, 1];
@@ -197,23 +185,18 @@ mod tests {
             vec = vec.push(Arc::new(n));
         }
 
-        // 1) 기본 오름차순 정렬
         let sorted: Vec<i32> = vec.sort().iter().map(|x| *x).collect();
         assert_eq!(sorted, vec![1, 3, 12, 15, 27, 42, 88, 99]);
 
-        // 2) Unstable 오름차순 정렬
         let sorted_unstable: Vec<i32> = vec.sort_unstable().iter().map(|x| *x).collect();
         assert_eq!(sorted_unstable, vec![1, 3, 12, 15, 27, 42, 88, 99]);
 
-        // 3) 커스텀 비교 함수 (내림차순 정렬)
         let sorted_by: Vec<i32> = vec.sort_by(|a, b| b.cmp(a)).iter().map(|x| *x).collect();
         assert_eq!(sorted_by, vec![99, 88, 42, 27, 15, 12, 3, 1]);
 
-        // 4) 키 추출 함수 정렬 (10의 자리 기준 정렬)
         let sorted_key: Vec<i32> = vec.sort_by_key(|&x| x % 10).iter().map(|x| *x).collect();
-        assert_eq!(*sorted_key.first().unwrap(), 1); // 1 % 10 = 1
+        assert_eq!(*sorted_key.first().unwrap(), 1);
 
-        // 5) 캐시된 키 정렬 (문자열 변환 기준 정렬)
         let sorted_cached: Vec<i32> = vec
             .sort_by_cached_key(|&x| x.to_string())
             .iter()
@@ -226,7 +209,6 @@ mod tests {
 #[cfg(test)]
 mod stress_tests {
     use super::super::PersistentVector;
-    use super::*;
     use std::sync::Arc;
 
     #[test]

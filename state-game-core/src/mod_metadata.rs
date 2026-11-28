@@ -22,6 +22,12 @@ use std::ops::Bound;
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version([u64; 8]);
 
+/// Package manifest metadata describing identity, compatibility versions,
+/// integrity digest, dependencies, and cross-mod interactions.
+///
+/// # Exclusions
+/// - Does not validate or resolve the dependency graph itself; loaders enforce
+///   compatibility and conflict policies.
 pub struct ModificationMetadata {
     pub namespace: Namespace,
     pub version: Version,
@@ -32,11 +38,13 @@ pub struct ModificationMetadata {
     pub interactions: Vec<Interaction>,
 }
 
+/// Declares how this modification interacts with another modification namespace.
 pub struct Interaction {
     pub namespace: Namespace,
     pub kind: InteractionKind,
 }
 
+/// Classification of an interaction between two modifications.
 pub enum InteractionKind {
     /// This mod and the target mod modify overlapping functionality.
     /// They may work together depending on load order or patches.
@@ -46,12 +54,14 @@ pub enum InteractionKind {
     Incompatible,
 }
 
+/// Declares a dependency requirement on another modification namespace.
 pub struct Dependency {
     pub namespace: Namespace,
     pub version: VersionRequirement,
     pub kind: DependencyKind,
 }
 
+/// Whether a [`Dependency`] is mandatory or optional for loading.
 pub enum DependencyKind {
     /// Mod cannot work without this.
     Required,
@@ -60,6 +70,7 @@ pub enum DependencyKind {
     Optional,
 }
 
+/// Version constraint predicate evaluated against a target [`Version`].
 pub enum VersionRequirement {
     Any,
 
@@ -75,6 +86,7 @@ pub enum VersionRequirement {
     },
 }
 
+/// Content integrity digest algorithm and raw 32-byte hash value.
 pub enum Hash {
     Sha256([u8; 32]),
     Blake3([u8; 32]),

@@ -1,3 +1,6 @@
 [workspace]
-members = ["state-game-compiler","state-game-core", "state-game-mod", "state-game-runtime"]
+members = ["state-game-*"]
 resolver = "3"
+
+[workspace.dependencies]
+dashmap = "6.2.1"

@@ -4,9 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+dashmap = { workspace = true }
+
 crossbeam-channel = "0.5.15"
-dashmap = "6.2.1"
-bumpalo = "3.20.3"
 state-game-core = { path = "../state-game-core" }
 
 [dev-dependencies]

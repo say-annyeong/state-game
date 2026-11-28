@@ -7,22 +7,26 @@ use std::{
     mem::MaybeUninit,
     sync::Arc,
 };
-use std::fmt::Display;
 use iter::Iter;
 use node_kind::{BranchNode, LeafNode, NodeArray};
 
-const NODE_CAPACITY: usize = 32; // todo: 4 -> 32
+/// Branching factor for [`PersistentVector`] leaf and internal branch nodes.
+const NODE_CAPACITY: usize = 32;
 
+/// Default 32-way persistent vector using structural sharing via `Arc`.
 pub type PersistentVector<T> = InnerPersistentVector<T, NODE_CAPACITY>;
 
-/// Invariants:
+/// Immutable, structurally shared radix-tree vector parameterized by node `CAPACITY`.
 ///
-/// - `size == 0` if and only if `root.is_none()` and `tail.is_none()`.
-/// - `size > 0` if and only if either `root.is_some()` or `tail.is_some()`.
-/// - `height == 0` if and only if `root.is_none()`.
-/// - If `root.is_some()`, then `height == root.level()`.
-/// - Every reachable node satisfies `Node`'s invariants.
-/// - Every leaf node inside `root` is at the same depth (`height`) from the root.
+/// # Invariants
+/// - `size == 0` if and only if `root.is_none()`.
+/// - `height == 0` if and only if `root.is_none()` or `root` is a leaf node.
+/// - If `root` is a branch node, `height == root.level()`.
+/// - Every reachable node satisfies `Node` invariants, and all leaf nodes
+///   sit at the same depth (`height`) from the root.
+///
+/// # Exclusions
+/// - Does not implement `Serialize` / `Deserialize` directly.
 pub struct InnerPersistentVector<T: ?Sized, const CAPACITY: usize> {
     root: Option<Arc<Node<T, CAPACITY>>>,
     size: usize,
@@ -94,7 +98,11 @@ impl<T: ?Sized, const CAPACITY: usize> InnerPersistentVector<T, CAPACITY> {
 
     #[inline(always)]
     pub fn capacity(&self) -> usize {
-        CAPACITY.pow(self.height as u32)
+        if self.root.is_none() {
+            0
+        } else {
+            CAPACITY.pow((self.height + 1) as u32)
+        }
     }
 
     #[inline(always)]
@@ -583,7 +591,7 @@ impl<T: ?Sized, const COUNT: usize> Node<T, COUNT> {
 
     #[inline(always)]
     fn max_capacity(&self) -> usize {
-        COUNT.pow(self.level() as u32)
+        COUNT.pow((self.level() + 1) as u32)
     }
 
     fn is_leaf(&self) -> bool {
@@ -782,7 +790,7 @@ impl<T: ?Sized, const COUNT: usize> Node<T, COUNT> {
 
                 let branch = node.branch_mut();
 
-                // child는 이미 존재하는 index이므로 안전
+                // `child` is already validated to be within `branch.children.length()`.
                 branch.children.replace(child, new_child);
 
                 Some(Arc::new(node))
@@ -796,7 +804,7 @@ impl<T: ?Sized, const COUNT: usize> Node<T, COUNT> {
                 if self.length() == COUNT {
                     PushResult::Full
                 } else {
-                    // Leaf일 때 set 대신 length 위치에 직접 인서트 후 length + 1 필요
+                    // Leaf has spare capacity; append at `length` in a cloned node.
                     let mut node = self.clone();
                     node.leaf_mut().values.push(value);
                     PushResult::Update(Arc::new(node))
@@ -809,16 +817,16 @@ impl<T: ?Sized, const COUNT: usize> Node<T, COUNT> {
 
                 match result {
                     PushResult::Update(updated_child) => {
-                        // 하위 노드가 업데이트되었으면 부모 노드도 새 자식을 가리키도록 갱신
+                        // Path-copy the parent to point to the updated child node.
                         let replaced = self.replace_child(last_child_idx, updated_child).unwrap();
                         PushResult::Update(replaced)
                     }
                     PushResult::Full => {
                         if self.length() == COUNT {
-                            // 부모 노드도 꽉 찼다면 더 이상 자식을 추가할 수 없음
+                            // Parent branch is also full; signal caller to grow height.
                             PushResult::Full
                         } else {
-                            // 자식 레벨(self.level - 1)에 맞는 singleton 생성
+                            // Allocate a singleton branch chain matching child level `self.level() - 1`.
                             let new_child = Self::singleton(self.level() - 1, value);
                             PushResult::Update(self.append_child(new_child).unwrap())
                         }
@@ -958,13 +966,7 @@ impl<T: PartialEq + ?Sized, const CAPACITY: usize> PartialEq for InnerPersistent
             return false;
         }
 
-        for index in 0..self.size {
-            if self.get(index) != other.get(index) {
-                return false;
-            }
-        }
-
-        true
+        self.iter().zip(other.iter()).all(|(a, b)| a == b)
     }
 }
 

@@ -1,7 +1,7 @@
 use crate::{
     runtime_task::types::{
         ConcreteType, GenericIdentifier, GenericKind, GenericParameter,
-        GenericTypeIdentifier, GenericTypeInterner, PrimitiveType, TypeExpression,
+        GenericTypeInterner, PrimitiveType, TypeExpression,
     },
     define_function_registry,
 };
@@ -60,6 +60,7 @@ pub enum Instruction<Type> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Literal {
+    Unit,
     Integer(i64),
     Float(f64),
     String(String),

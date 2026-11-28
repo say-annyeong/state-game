@@ -60,6 +60,27 @@ pub enum TrapReason {
         index: i64,
         length: usize,
     },
+    /// Attempted to read a slot that is still `RuntimeValue::Uninitialized`.
+    UninitializedSlotTrap {
+        slot: Slot,
+    },
+    /// Task exceeded its per-tick instruction step budget.
+    InstructionBudgetExceeded {
+        executed: u64,
+        limit: u64,
+    },
+    /// Execution exceeded the configured tick wall-clock budget.
+    TimeBudgetExceeded,
+    /// Execution exceeded the configured memory budget.
+    MemoryBudgetExceeded {
+        estimated_bytes: u64,
+        limit_bytes: u64,
+    },
+    /// A child task trapped while this task was waiting for its return.
+    ChildTaskTrapped {
+        callee_id: RuntimeTaskIdentifier,
+        cause: Box<RuntimeTaskTrap>,
+    },
     VerifierBug(String),
 }
 
@@ -96,7 +117,7 @@ impl RuntimeTaskCallEvent {
 pub enum RuntimeTaskYield {
     Call {
         function_identifier: FunctionIdentifier,
-        inputs: HashMap<Slot, Arc<RuntimeValue>>,
+        inputs: Vec<Arc<RuntimeValue>>,
         destination_slots: Vec<Slot>,
     },
 

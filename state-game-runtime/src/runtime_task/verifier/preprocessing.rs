@@ -7,8 +7,8 @@ use crate::runtime_task::{
         Instruction, FUNCTION_REGISTRY, SPECIAL_FUNCTIONS_REGISTRY,
     },
     types::{
-        ConcreteType, ConcreteTypeInterner, GenericIdentifier, GenericTypeIdentifier,
-        GenericTypeInterner, NonGenericTypeIdentifier, PrimitiveType, TypeExpression,
+        ConcreteType, ConcreteTypeInterner, GenericIdentifier,
+        GenericTypeInterner, PrimitiveType, TypeExpression,
     },
     verifier::virtual_machine_instruction_metadata::{
         ConcreteFunctionMetadata, ExpressionFunctionMetadata,
@@ -177,9 +177,16 @@ impl<'a> Preprocessing<'a> {
     pub fn new(
         expression_function_metadata: &'a [(ExpressionFunctionMetadata, Arc<[ExpressionInstruction]>)],
     ) -> Self {
+        Self::with_interner(expression_function_metadata, GenericTypeInterner::new())
+    }
+
+    pub fn with_interner(
+        expression_function_metadata: &'a [(ExpressionFunctionMetadata, Arc<[ExpressionInstruction]>)],
+        generic_interner: GenericTypeInterner,
+    ) -> Self {
         Self {
             expression_function_metadata,
-            generic_interner: GenericTypeInterner::new(),
+            generic_interner,
             concrete_interner: ConcreteTypeInterner::new(),
         }
     }
@@ -255,6 +262,13 @@ impl<'a> Preprocessing<'a> {
 
         let mut slot_map: SlotMap = HashMap::new();
 
+        // Seed from declared slot_types (when non-generic)
+        for (i, slot_type) in metadata.slot_types.iter().enumerate() {
+            if let Some(concrete_type) = try_concrete(slot_type, &self.generic_interner, &mut self.concrete_interner) {
+                slot_map.insert(i as u64, concrete_type);
+            }
+        }
+
         // Seed from declared input types
         for (i, input_type) in metadata.input_types.iter().enumerate() {
             if let Some(concrete_type) = try_concrete(input_type, &self.generic_interner, &mut self.concrete_interner) {
@@ -277,9 +291,19 @@ impl<'a> Preprocessing<'a> {
             })
             .collect();
 
-        let output_types: Vec<ConcreteType> = metadata.output_types.iter()
-            .map(|expression_type| {
+        let output_types: Vec<ConcreteType> = metadata.output_types.iter().enumerate()
+            .map(|(idx, expression_type)| {
                 try_concrete(expression_type, &self.generic_interner, &mut self.concrete_interner)
+                    .or_else(|| {
+                        instructions.iter().find_map(|instr| {
+                            if let Instruction::ReturnDefinedCall { function_identifier, outputs } = instr {
+                                if *function_identifier == metadata.function_identifier {
+                                    return outputs.get(idx).and_then(|slot| slot_map.get(slot).cloned());
+                                }
+                            }
+                            None
+                        })
+                    })
                     .unwrap_or(ConcreteType::Primitive(PrimitiveType::Unit))
             })
             .collect();
@@ -304,9 +328,7 @@ impl<'a> Preprocessing<'a> {
         for instr in instructions.iter() {
             match instr {
                 ExpressionInstruction::Call { function_name, generic_arguments, inputs, output } => {
-                    let mut temporary_interner = self.generic_interner.clone();
-                    if let Some(signature) = FUNCTION_REGISTRY.build(*function_name as usize, &mut temporary_interner) {
-                        self.generic_interner = temporary_interner;
+                    if let Some(signature) = FUNCTION_REGISTRY.build(*function_name as usize, &mut self.generic_interner) {
                         let parameter_identifiers: Vec<GenericIdentifier> =
                             signature.generics.iter().map(|generic_parameter| generic_parameter.id).collect();
                         if parameter_identifiers.is_empty() {
@@ -320,9 +342,7 @@ impl<'a> Preprocessing<'a> {
                     }
                 }
                 ExpressionInstruction::SpecialCall { function_name, generic_arguments, inputs, output } => {
-                    let mut temporary_interner = self.generic_interner.clone();
-                    if let Some(signature) = SPECIAL_FUNCTIONS_REGISTRY.build(*function_name as usize, &mut temporary_interner) {
-                        self.generic_interner = temporary_interner;
+                    if let Some(signature) = SPECIAL_FUNCTIONS_REGISTRY.build(*function_name as usize, &mut self.generic_interner) {
                         let parameter_identifiers: Vec<GenericIdentifier> =
                             signature.generics.iter().map(|generic_parameter| generic_parameter.id).collect();
                         if parameter_identifiers.is_empty() {
@@ -401,9 +421,7 @@ impl<'a> Preprocessing<'a> {
             for instr in instructions.iter() {
                 match instr {
                     ExpressionInstruction::Call { function_name, generic_arguments, inputs, output } => {
-                        let mut temporary_interner = self.generic_interner.clone();
-                        if let Some(signature) = FUNCTION_REGISTRY.build(*function_name as usize, &mut temporary_interner) {
-                            self.generic_interner = temporary_interner;
+                        if let Some(signature) = FUNCTION_REGISTRY.build(*function_name as usize, &mut self.generic_interner) {
                             let parameter_identifiers: Vec<GenericIdentifier> =
                                 signature.generics.iter().map(|generic_parameter| generic_parameter.id).collect();
                             if !parameter_identifiers.is_empty() {
@@ -415,9 +433,7 @@ impl<'a> Preprocessing<'a> {
                         }
                     }
                     ExpressionInstruction::SpecialCall { function_name, generic_arguments, inputs, output } => {
-                        let mut temporary_interner = self.generic_interner.clone();
-                        if let Some(signature) = SPECIAL_FUNCTIONS_REGISTRY.build(*function_name as usize, &mut temporary_interner) {
-                            self.generic_interner = temporary_interner;
+                        if let Some(signature) = SPECIAL_FUNCTIONS_REGISTRY.build(*function_name as usize, &mut self.generic_interner) {
                             let parameter_identifiers: Vec<GenericIdentifier> =
                                 signature.generics.iter().map(|generic_parameter| generic_parameter.id).collect();
                             if !parameter_identifiers.is_empty() {
@@ -528,9 +544,7 @@ impl<'a> Preprocessing<'a> {
                 Instruction::Bind { slot: *slot, type_name: *type_name, value: value.clone() }
             }
             Instruction::Call { function_name, generic_arguments, inputs, output } => {
-                let mut temporary_interner = self.generic_interner.clone();
-                let signature = FUNCTION_REGISTRY.build(*function_name as usize, &mut temporary_interner);
-                self.generic_interner = temporary_interner;
+                let signature = FUNCTION_REGISTRY.build(*function_name as usize, &mut self.generic_interner);
                 let concrete_generics = if let Some(signature) = signature {
                     let parameter_identifiers: Vec<GenericIdentifier> = signature.generics.iter().map(|generic_parameter| generic_parameter.id).collect();
                     self.resolve_generic_argument(
@@ -548,9 +562,7 @@ impl<'a> Preprocessing<'a> {
                 }
             }
             Instruction::SpecialCall { function_name, generic_arguments, inputs, output } => {
-                let mut temporary_interner = self.generic_interner.clone();
-                let signature = SPECIAL_FUNCTIONS_REGISTRY.build(*function_name as usize, &mut temporary_interner);
-                self.generic_interner = temporary_interner;
+                let signature = SPECIAL_FUNCTIONS_REGISTRY.build(*function_name as usize, &mut self.generic_interner);
                 let concrete_generics = if let Some(signature) = signature {
                     let parameter_identifiers: Vec<GenericIdentifier> = signature.generics.iter().map(|generic_parameter| generic_parameter.id).collect();
                     self.resolve_generic_argument(

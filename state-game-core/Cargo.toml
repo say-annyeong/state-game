@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+dashmap = { workspace = true, features = ["serde"] }
+
 crossbeam-channel = "0.5.15"
-serde = { version = "1.0.210", features = ["derive"] }
+serde = { version = "1.0.210", features = ["derive", "rc"] }
 serde_json = { version = "1.0.128" }

@@ -2,13 +2,13 @@ mod iter;
 mod node_kind;
 mod test;
 
+use iter::Iter;
+use node_kind::{BranchNode, LeafNode, NodeArray};
 use std::{
     fmt::{Debug, Formatter},
     mem::MaybeUninit,
     sync::Arc,
 };
-use iter::Iter;
-use node_kind::{BranchNode, LeafNode, NodeArray};
 
 /// Branching factor for [`PersistentVector`] leaf and internal branch nodes.
 const NODE_CAPACITY: usize = 32;
@@ -960,7 +960,9 @@ impl<T, const CAPACITY: usize> FromIterator<T> for InnerPersistentVector<T, CAPA
     }
 }
 
-impl<T: PartialEq + ?Sized, const CAPACITY: usize> PartialEq for InnerPersistentVector<T, CAPACITY> {
+impl<T: PartialEq + ?Sized, const CAPACITY: usize> PartialEq
+    for InnerPersistentVector<T, CAPACITY>
+{
     fn eq(&self, other: &Self) -> bool {
         if self.size != other.size {
             return false;

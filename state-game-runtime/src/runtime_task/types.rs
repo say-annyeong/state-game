@@ -1,8 +1,23 @@
+//! VM type representations, interners, generic parameters, and runtime values.
+//!
+//! # Intent
+//! Separates pre-lowering [`TypeExpression`] nodes (which may include generics)
+//! from post-lowering [`ConcreteType`] nodes using interner IDs to avoid arena
+//! lifetimes while keeping `Copy`/`Eq`/`Hash` lightweight.
+//!
+//! # Constraints
+//! - [`GenericTypeIdentifier`] and [`NonGenericTypeIdentifier`] are meaningful
+//!   only relative to the interner instance that created them.
+//! - [`RuntimeValue`] typed accessors assume static type verification succeeded
+//!   and panic via `unreachable!()` on type mismatches.
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::persistent_vector::PersistentVector;
+use crate::runtime_task::instruction::InstructionTypeMaker;
 
+/// Primitive scalar types supported directly by VM literals and instructions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PrimitiveType {
     Unit,
@@ -13,46 +28,60 @@ pub enum PrimitiveType {
     Boolean,
 }
 
+/// Formal generic parameter identifier used in [`TypeExpression::Generic`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GenericIdentifier(pub u64);
 
-/// ID for a type node that may contain generics (used inside TypeExpression).
+/// Interner-local ID for a [`TypeExpression`] node that may contain generics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GenericTypeIdentifier(pub u64);
 
-/// ID for a fully-concrete type node (used inside ConcreteType).
+/// Interner-local ID for a fully concrete [`ConcreteType`] node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NonGenericTypeIdentifier(pub u64);
 
-// ---------------------------------------------------------------------------
-// TypeExpression — may reference generics; inner nodes stored by ID
-// ---------------------------------------------------------------------------
-
+/// Pre-lowering type expression that may reference generic parameters.
+///
+/// # Constraints
+/// - Nested compound types store [`GenericTypeIdentifier`] keys owned by a
+///   [`GenericTypeInterner`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TypeExpression {
     Primitive(PrimitiveType),
     Generic(GenericIdentifier),
     Vector(GenericTypeIdentifier),
     Option(GenericTypeIdentifier),
-    Result { ok: GenericTypeIdentifier, err: GenericTypeIdentifier },
+    Result {
+        ok: GenericTypeIdentifier,
+        err: GenericTypeIdentifier,
+    },
 }
 
-// ---------------------------------------------------------------------------
-// ConcreteType — no generics; inner nodes stored by ID
-// ---------------------------------------------------------------------------
-
+/// Fully concrete VM type containing no unresolved generic parameters.
+///
+/// # Constraints
+/// - Nested compound types store [`NonGenericTypeIdentifier`] keys owned by a
+///   [`ConcreteTypeInterner`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ConcreteType {
     Primitive(PrimitiveType),
     Vector(NonGenericTypeIdentifier),
     Option(NonGenericTypeIdentifier),
-    Result { ok: NonGenericTypeIdentifier, err: NonGenericTypeIdentifier },
+    Result {
+        ok: NonGenericTypeIdentifier,
+        err: NonGenericTypeIdentifier,
+    },
 }
 
-// ---------------------------------------------------------------------------
-// Generic-type interner: stores TypeExpression nodes, returns GenericTypeIdentifier
-// ---------------------------------------------------------------------------
+impl InstructionTypeMaker for TypeExpression {}
 
+impl InstructionTypeMaker for ConcreteType {}
+
+/// Deduplicating interner mapping [`TypeExpression`] trees to [`GenericTypeIdentifier`].
+///
+/// # Contract
+/// - Assigned IDs are dense indices into `types` and remain valid for the
+///   lifetime of this interner instance (append-only; entries are never removed).
 #[derive(Debug, Default, Clone)]
 pub struct GenericTypeInterner {
     types: Vec<TypeExpression>,
@@ -60,10 +89,12 @@ pub struct GenericTypeInterner {
 }
 
 impl GenericTypeInterner {
+    /// Creates an empty [`GenericTypeInterner`].
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Interns `expression_type`, returning its existing or newly assigned ID.
     pub fn intern(&mut self, expression_type: TypeExpression) -> GenericTypeIdentifier {
         if let Some(id) = self.map.get(&expression_type) {
             return *id;
@@ -74,15 +105,16 @@ impl GenericTypeInterner {
         id
     }
 
+    /// Looks up the [`TypeExpression`] associated with `id`, if present.
     pub fn get(&self, id: GenericTypeIdentifier) -> Option<&TypeExpression> {
         self.types.get(id.0 as usize)
     }
 }
 
-// ---------------------------------------------------------------------------
-// Concrete-type interner: stores ConcreteType nodes, returns NonGenericTypeIdentifier
-// ---------------------------------------------------------------------------
-
+/// Deduplicating interner mapping [`ConcreteType`] trees to [`NonGenericTypeIdentifier`].
+///
+/// # Contract
+/// - Assigned IDs are dense append-only indices valid within this interner.
 #[derive(Debug, Default, Clone)]
 pub struct ConcreteTypeInterner {
     types: Vec<ConcreteType>,
@@ -90,10 +122,12 @@ pub struct ConcreteTypeInterner {
 }
 
 impl ConcreteTypeInterner {
+    /// Creates an empty [`ConcreteTypeInterner`].
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Interns `concrete_type`, returning its existing or newly assigned ID.
     pub fn intern(&mut self, concrete_type: ConcreteType) -> NonGenericTypeIdentifier {
         if let Some(id) = self.map.get(&concrete_type) {
             return *id;
@@ -104,17 +138,18 @@ impl ConcreteTypeInterner {
         id
     }
 
+    /// Looks up the [`ConcreteType`] associated with `id`, if present.
     pub fn get(&self, id: NonGenericTypeIdentifier) -> Option<&ConcreteType> {
         self.types.get(id.0 as usize)
     }
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/// Convert a ConcreteType into a TypeExpression using an interner for
-/// any nested node IDs that need to be re-registered.
+/// Converts a [`ConcreteType`] into an equivalent [`TypeExpression`], registering
+/// nested nodes in `generic_interner`.
+///
+/// # Assumptions
+/// - Nested IDs in `concrete_type` belong to `concrete_interner`; dangling IDs
+///   fall back to `PrimitiveType::Unit`.
 pub fn concrete_to_expression(
     concrete_type: &ConcreteType,
     concrete_interner: &ConcreteTypeInterner,
@@ -123,47 +158,66 @@ pub fn concrete_to_expression(
     match concrete_type {
         ConcreteType::Primitive(p) => TypeExpression::Primitive(*p),
         ConcreteType::Vector(inner_id) => {
-            let inner_ct = concrete_interner.get(*inner_id).cloned()
+            let inner_ct = concrete_interner
+                .get(*inner_id)
+                .cloned()
                 .unwrap_or(ConcreteType::Primitive(PrimitiveType::Unit));
             let inner_te = concrete_to_expression(&inner_ct, concrete_interner, generic_interner);
             let generic_identifier = generic_interner.intern(inner_te);
             TypeExpression::Vector(generic_identifier)
         }
         ConcreteType::Option(inner_id) => {
-            let inner_ct = concrete_interner.get(*inner_id).cloned()
+            let inner_ct = concrete_interner
+                .get(*inner_id)
+                .cloned()
                 .unwrap_or(ConcreteType::Primitive(PrimitiveType::Unit));
             let inner_te = concrete_to_expression(&inner_ct, concrete_interner, generic_interner);
             let generic_identifier = generic_interner.intern(inner_te);
             TypeExpression::Option(generic_identifier)
         }
-        ConcreteType::Result { ok: ok_id, err: err_id } => {
-            let ok_ct = concrete_interner.get(*ok_id).cloned()
+        ConcreteType::Result {
+            ok: ok_id,
+            err: err_id,
+        } => {
+            let ok_ct = concrete_interner
+                .get(*ok_id)
+                .cloned()
                 .unwrap_or(ConcreteType::Primitive(PrimitiveType::Unit));
-            let err_ct = concrete_interner.get(*err_id).cloned()
+            let err_ct = concrete_interner
+                .get(*err_id)
+                .cloned()
                 .unwrap_or(ConcreteType::Primitive(PrimitiveType::Unit));
             let ok_te = concrete_to_expression(&ok_ct, concrete_interner, generic_interner);
             let err_te = concrete_to_expression(&err_ct, concrete_interner, generic_interner);
             let ok_gid = generic_interner.intern(ok_te);
             let err_gid = generic_interner.intern(err_te);
-            TypeExpression::Result { ok: ok_gid, err: err_gid }
+            TypeExpression::Result {
+                ok: ok_gid,
+                err: err_gid,
+            }
         }
     }
 }
 
-// ---------------------------------------------------------------------------
-// Generic types
-// ---------------------------------------------------------------------------
-
+/// Kind of a formal [`GenericParameter`].
+///
+/// # Exclusions
+/// - Non-type generic parameters (such as const or lifetime generics) are not modeled.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum GenericKind {
     Type,
 }
 
+/// Constraint predicate placeholder on a [`GenericParameter`].
+///
+/// # Exclusions
+/// - Trait/capability constraints are not yet enforced during inference or verification.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Constraint {
     None,
 }
 
+/// Formal generic parameter declaration in a built-in function signature.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct GenericParameter {
     pub id: GenericIdentifier,
@@ -171,10 +225,12 @@ pub struct GenericParameter {
     pub constraints: &'static [Constraint],
 }
 
-// ---------------------------------------------------------------------------
-// RuntimeValue
-// ---------------------------------------------------------------------------
-
+/// Tagged dynamic value stored inside VM slots, input/output vectors, and global memory.
+///
+/// # Contract
+/// - Unwritten slots start as [`RuntimeValue::Uninitialized`].
+/// - Compound values use immutable/shared handles (`Arc`, [`PersistentVector`])
+///   so slot copies remain shallow.
 #[derive(Clone, Debug)]
 pub enum RuntimeValue {
     Uninitialized,
@@ -194,43 +250,72 @@ pub enum RuntimeValue {
 }
 
 impl RuntimeValue {
+    /// Extracts the inner `i64`.
+    ///
+    /// # Assumptions
+    /// - Static verification already established this value is `Integer` and
+    ///   slot reads already filtered out `Uninitialized`. Panics via
+    ///   `unreachable!()` otherwise.
     pub fn integer(&self) -> &i64 {
-        let Self::Integer(integer) = self else { unreachable!() };
+        let Self::Integer(integer) = self else {
+            unreachable!()
+        };
         integer
     }
 
+    /// Extracts the inner `f64` (assumes verified `Float`; panics otherwise).
     pub fn float(&self) -> &f64 {
-        let Self::Float(float) = self else { unreachable!() };
+        let Self::Float(float) = self else {
+            unreachable!()
+        };
         float
     }
 
+    /// Extracts the inner `bool` (assumes verified `Boolean`; panics otherwise).
     pub fn boolean(&self) -> &bool {
-        let Self::Boolean(boolean) = self else { unreachable!() };
+        let Self::Boolean(boolean) = self else {
+            unreachable!()
+        };
         boolean
     }
 
+    /// Extracts the inner `char` (assumes verified `Char`; panics otherwise).
     pub fn char(&self) -> &char {
-        let Self::Char(char) = self else { unreachable!() };
+        let Self::Char(char) = self else {
+            unreachable!()
+        };
         char
     }
 
+    /// Extracts the inner `Arc<str>` (assumes verified `String`; panics otherwise).
     pub fn string(&self) -> &Arc<str> {
-        let Self::String(string) = self else { unreachable!() };
+        let Self::String(string) = self else {
+            unreachable!()
+        };
         string
     }
 
+    /// Extracts the inner `PersistentVector` (assumes verified `Vector`; panics otherwise).
     pub fn vector(&self) -> &PersistentVector<Self> {
-        let Self::Vector(vector) = self else { unreachable!() };
+        let Self::Vector(vector) = self else {
+            unreachable!()
+        };
         vector
     }
 
+    /// Extracts the inner `Option` (assumes verified `Option`; panics otherwise).
     pub fn option(&self) -> &Option<Arc<Self>> {
-        let Self::Option(option) = self else { unreachable!() };
+        let Self::Option(option) = self else {
+            unreachable!()
+        };
         option
     }
 
+    /// Extracts the inner `Result` (assumes verified `Result`; panics otherwise).
     pub fn result(&self) -> &Result<Arc<Self>, Arc<Self>> {
-        let Self::Result(result) = self else { unreachable!() };
+        let Self::Result(result) = self else {
+            unreachable!()
+        };
         result
     }
 }

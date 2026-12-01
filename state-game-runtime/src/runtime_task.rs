@@ -1,10 +1,13 @@
+//! Internal VM subsystem combining instruction definitions, type representation,
+//! lowering/verification passes, task execution, and cooperative scheduling.
+
 mod event;
 pub mod instruction;
 mod macros;
 mod runtime_task;
+mod scheduler;
 pub mod types;
 mod verifier;
-mod scheduler;
 
 #[cfg(test)]
 mod tests {
@@ -47,7 +50,10 @@ mod tests {
     }
 
     fn make_scheduler(
-        functions: Vec<(ConcreteFunctionMetadata, Arc<[super::instruction::ConcreteInstruction]>)>,
+        functions: Vec<(
+            ConcreteFunctionMetadata,
+            Arc<[super::instruction::ConcreteInstruction]>,
+        )>,
         allowed_namespaces: Vec<&str>,
     ) -> Scheduler {
         let namespaces: Arc<[Namespace]> = allowed_namespaces
@@ -57,6 +63,8 @@ mod tests {
         Scheduler::new(functions, Arc::new(DashMap::new()), namespaces)
     }
 
+    /// Verifies verifier/runtime parity for `VectorNew`, `VectorPush`, `VectorGet`,
+    /// `StringToInteger`, `StringToFloat`, and `StringToBoolean`.
     #[test]
     fn test_vector_and_string_parsing_match_verifier_and_runtime() {
         let mut concrete_interner = ConcreteTypeInterner::new();
@@ -69,18 +77,6 @@ mod tests {
         let opt_bool_id = concrete_interner.intern(bool_type());
         let opt_bool_ty = ConcreteType::Option(opt_bool_id);
 
-        // slot 0: Vector<Integer>
-        // slot 1: Integer (42)
-        // slot 2: Integer (0, index)
-        // slot 3: Integer (result of VectorGet)
-        // slot 4: String ("123")
-        // slot 5: Option<Integer>
-        // slot 6: Boolean (IsSome)
-        // slot 7: Integer (UnwrapSome)
-        // slot 8: String ("3.5")
-        // slot 9: Option<Float>
-        // slot 10: String ("true")
-        // slot 11: Option<Boolean>
         let metadata = ConcreteFunctionMetadata {
             function_identifier: 1,
             sub_function_identifier: 0,
@@ -200,14 +196,10 @@ mod tests {
         assert!(matches!(&*slots[11], RuntimeValue::Option(Some(v)) if *v.boolean()));
     }
 
+    /// Verifies that `DefinedCall` preserves out-of-order and duplicate argument slots
+    /// and that `resume_call` overwrites destination slots without shifting indices.
     #[test]
     fn test_defined_call_preserves_order_duplicates_and_resume_overwrite() {
-        // Parent (id = 1):
-        // slot 0: Integer(10)
-        // slot 1: String("hello")
-        // slot 2: Integer(999)  -- must not be shifted by resume_call on slot 1!
-        // Calls callee(slot 1 /* String */, slot 0 /* Integer */, slot 0 /* duplicate Integer */) -> writes result to slot 1?
-        // Actually put result in slot 3 (Integer), keeping slot 2 intact, or overwrite slot 1 with Integer? Let's keep slot 1 as String, slot 3 as Integer, and verify slot 2 & slot 4!
         let parent_meta = ConcreteFunctionMetadata {
             function_identifier: 1,
             sub_function_identifier: 0,
@@ -239,7 +231,7 @@ mod tests {
             Instruction::DefinedCall {
                 function_identifier: 2,
                 generic_arguments: Box::new([]),
-                inputs: vec![1, 0, 0], // reverse slot order + duplicate slot 0!
+                inputs: vec![1, 0, 0],
                 outputs: vec![3],
             },
             Instruction::Call {
@@ -250,9 +242,6 @@ mod tests {
             },
         ]);
 
-        // Callee (id = 2): inputs (String, Integer, Integer) -> Integer
-        // Uses GetInputSlot to read input_slots[0] (String), input_slots[1] (Integer), input_slots[2] (Integer)
-        // Computes StringLength(arg0) + arg1 + arg2 = 5 + 10 + 10 = 25
         let callee_meta = ConcreteFunctionMetadata {
             function_identifier: 2,
             sub_function_identifier: 0,
@@ -342,12 +331,14 @@ mod tests {
         assert!(scheduler.is_idle());
 
         let slots = scheduler.read_slots(parent_id).unwrap();
-        assert_eq!(slots.len(), 5); // resume_call must overwrite, not shift!
+        assert_eq!(slots.len(), 5);
         assert_eq!(*slots[3].integer(), 25);
         assert_eq!(*slots[4].integer(), 777);
         assert_eq!(*slots[2].integer(), 25 + 777);
     }
 
+    /// Verifies that values written to `output_slots` are forwarded directly into
+    /// a chained task's `input_slots` via `Scheduler::spawn_from_output`.
     #[test]
     fn test_output_slots_forwarded_to_next_task_input_slots() {
         let mut concrete_interner = ConcreteTypeInterner::new();
@@ -356,7 +347,6 @@ mod tests {
             err: concrete_interner.intern(str_type()),
         };
 
-        // Producer (id = 1): writes ("ok_val", 55) into output_slots[0..2] via WriteOutputSlot and finishes without ReturnDefinedCall
         let producer_meta = ConcreteFunctionMetadata {
             function_identifier: 1,
             sub_function_identifier: 0,
@@ -399,7 +389,6 @@ mod tests {
             },
         ]);
 
-        // Consumer (id = 2): reads input_slots[0] and input_slots[1] via GetInputSlot
         let consumer_meta = ConcreteFunctionMetadata {
             function_identifier: 2,
             sub_function_identifier: 0,
@@ -432,7 +421,10 @@ mod tests {
             },
         ]);
 
-        let functions = vec![(producer_meta, producer_instrs), (consumer_meta, consumer_instrs)];
+        let functions = vec![
+            (producer_meta, producer_instrs),
+            (consumer_meta, consumer_instrs),
+        ];
         let verifier = InstructionVerifier::new(
             Arc::from(functions.clone()),
             GenericTypeInterner::new(),
@@ -457,9 +449,11 @@ mod tests {
         assert_eq!(*consumer_slots[2].integer(), 55);
     }
 
+    /// Verifies that reading an uninitialized slot across an untaken branch traps with
+    /// `UninitializedSlotTrap` and that `InstructionVerifier` catches mismatched
+    /// `ReturnDefinedCall.function_identifier`.
     #[test]
     fn test_uninitialized_slot_trap_and_return_function_mismatch() {
-        // Branch skips initializing slot 1, then reads slot 1 -> must trap with UninitializedSlotTrap (not panic!)
         let meta = ConcreteFunctionMetadata {
             function_identifier: 1,
             sub_function_identifier: 0,
@@ -489,7 +483,6 @@ mod tests {
                 inputs: vec![1, 1],
                 output: 2,
             },
-            // Mismatched ReturnDefinedCall id (2 instead of 1)
             Instruction::ReturnDefinedCall {
                 function_identifier: 2,
                 outputs: vec![2],
@@ -504,10 +497,7 @@ mod tests {
             output_types: vec![int_type()],
         };
 
-        let functions = vec![
-            (meta, instrs),
-            (other_meta, Arc::from(vec![])),
-        ];
+        let functions = vec![(meta, instrs), (other_meta, Arc::from(vec![]))];
 
         let verifier = InstructionVerifier::new(
             Arc::from(functions.clone()),
@@ -531,6 +521,8 @@ mod tests {
         ));
     }
 
+    /// Verifies that a child task trap propagates up to its waiting parent task
+    /// as `TrapReason::ChildTaskTrapped`.
     #[test]
     fn test_child_trap_propagates_to_parent() {
         let parent_meta = ConcreteFunctionMetadata {
@@ -540,16 +532,14 @@ mod tests {
             input_types: vec![],
             output_types: vec![],
         };
-        let parent_instrs: Arc<[super::instruction::ConcreteInstruction]> = Arc::from(vec![
-            Instruction::DefinedCall {
+        let parent_instrs: Arc<[super::instruction::ConcreteInstruction]> =
+            Arc::from(vec![Instruction::DefinedCall {
                 function_identifier: 2,
                 generic_arguments: Box::new([]),
                 inputs: vec![],
                 outputs: vec![0],
-            },
-        ]);
+            }]);
 
-        // Callee divides by zero
         let child_meta = ConcreteFunctionMetadata {
             function_identifier: 2,
             sub_function_identifier: 0,
@@ -597,6 +587,8 @@ mod tests {
         ));
     }
 
+    /// Verifies instruction step budget enforcement on an infinite `Jump` loop
+    /// and namespace write permission enforcement in `WriteGlobalMemory`.
     #[test]
     fn test_instruction_budget_stops_infinite_loop_and_global_memory_permission() {
         let mut concrete_interner = ConcreteTypeInterner::new();
@@ -618,7 +610,13 @@ mod tests {
         let mem_meta = ConcreteFunctionMetadata {
             function_identifier: 2,
             sub_function_identifier: 0,
-            slot_types: vec![str_type(), str_type(), int_type(), res_unit_str.clone(), res_unit_str],
+            slot_types: vec![
+                str_type(),
+                str_type(),
+                int_type(),
+                res_unit_str.clone(),
+                res_unit_str,
+            ],
             input_types: vec![],
             output_types: vec![],
         };
@@ -668,7 +666,10 @@ mod tests {
         assert_eq!(traps.len(), 1);
         assert!(matches!(
             traps[0].1.reason,
-            TrapReason::InstructionBudgetExceeded { executed: 50, limit: 50 }
+            TrapReason::InstructionBudgetExceeded {
+                executed: 50,
+                limit: 50
+            }
         ));
 
         let mem_id = scheduler.spawn(2, vec![]).unwrap();
@@ -682,6 +683,8 @@ mod tests {
         ));
     }
 
+    /// Verifies end-to-end lowering (`Preprocessing`), static checks (`InstructionVerifier`),
+    /// and execution (`Scheduler`) for a generic vector program.
     #[test]
     fn test_preprocessing_to_verifier_to_scheduler_pipeline() {
         let mut expr_interner = GenericTypeInterner::new();
@@ -750,10 +753,7 @@ mod tests {
         let tid = scheduler.spawn(10, vec![]).unwrap();
         let traps = scheduler.tick(SchedulerOption::default());
         assert!(traps.is_empty());
-        assert_eq!(
-            *scheduler.read_output_slots(tid).unwrap()[0].integer(),
-            99
-        );
+        assert_eq!(*scheduler.read_output_slots(tid).unwrap()[0].integer(), 99);
 
         let _ = RuntimeTaskYield::Finished;
     }

@@ -1,10 +1,13 @@
-use std::{
-    ops::Deref,
-    sync::Arc,
-    time::Instant,
-};
+//! Virtual machine execution context (`RuntimeTask`) and diagnostic event logger (`Logger`).
+//!
+//! # Intent
+//! Executes verified [`ConcreteInstruction`] streams against a pre-sized slot array,
+//! yielding to the [`Scheduler`](crate::runtime_task::scheduler::Scheduler) on
+//! user-defined calls or returns and trapping cleanly on runtime failures.
+
 use crossbeam_channel::{Receiver, Sender};
 use dashmap::{DashMap, Entry, try_result::TryResult};
+use std::{ops::Deref, sync::Arc, time::Instant};
 
 use state_game_core::{Identifier, Namespace};
 
@@ -12,8 +15,8 @@ use crate::{
     persistent_vector::InnerPersistentVector,
     runtime_task::{
         event::{
-            RuntimeTaskEvent, RuntimeTaskEventKind, RuntimeTaskLog,
-            RuntimeTaskLogLevel, RuntimeTaskTrap, RuntimeTaskYield, StateChange, TrapReason,
+            RuntimeTaskEvent, RuntimeTaskEventKind, RuntimeTaskLog, RuntimeTaskLogLevel,
+            RuntimeTaskTrap, RuntimeTaskYield, StateChange, TrapReason,
         },
         instruction::{
             ConcreteInstruction, FunctionIdentifier, Functions, Instruction, Literal,
@@ -23,62 +26,56 @@ use crate::{
     },
 };
 
-// ── Instruction pointer step ─────────────────────────────────────────────────
-
+/// Single-step outcome produced internally by [`RuntimeTask::execute`].
 enum ExecutionResult {
-    /// Advance by 1.
+    /// Advance the instruction pointer by `1`.
     Advance,
-    /// Jump to an absolute position (already verified to be in-bounds).
+    /// Jump to an absolute instruction index (assumed verified in-bounds).
     Goto(usize),
 
+    /// Yield control to the scheduler to invoke `function_identifier` with
+    /// positional `inputs`, writing results into `destination_slots` upon resume.
     YieldCall {
         function_identifier: FunctionIdentifier,
         inputs: Vec<Arc<RuntimeValue>>,
         destination_slots: Vec<Slot>,
     },
 
+    /// Yield control to the scheduler to complete this function and deliver
+    /// `outputs` to the waiting parent task.
     ReturnDefinedCall {
         function_identifier: FunctionIdentifier,
         outputs: Vec<Arc<RuntimeValue>>,
     },
 }
 
-/// A RuntimeTask represents a single execution context.
+/// A `RuntimeTask` represents a single execution context.
 ///
 /// Every instance shares the same execution engine, but owns its own
-/// instruction stream, register state, and execution position.
+/// instruction stream, slot array, input/output slots, and instruction pointer.
 ///
-/// Multiple RuntimeTask instances may execute concurrently.
-/// When a user-defined function is invoked, the instance yields execution
-/// to the scheduler, which is responsible for creating, scheduling,
-/// and resuming other RuntimeTask instances.
+/// # Contract
+/// - Reading a slot checks bounds (`TrapReason::VerifierBug`) and rejects
+///   `RuntimeValue::Uninitialized` (`TrapReason::UninitializedSlotTrap`).
+/// - Writing a slot overwrites in-place (preserving slot indices) and emits a
+///   [`StateChange`] event.
+/// - `WriteGlobalMemory` only permits writes to namespaces listed in
+///   `modification_namespace_list`.
+/// - `run_until_yield_with_budget` enforces per-run instruction step and
+///   wall-clock deadline budgets before executing each instruction.
 ///
-/// Dependency management is intentionally outside the RuntimeTask.
-/// Any required ordering, synchronization, or conflict resolution must
-/// be enforced by the scheduler or caller. Race conditions or incorrect
-/// execution order caused by missing dependencies are considered caller
-/// errors rather than RuntimeTask implementation errors.
+/// # Assumptions
+/// - Every instruction stream has already been lowered and type-checked by the
+///   verifier; `RuntimeTask` does not re-validate instruction type signatures
+///   at runtime and relies on [`RuntimeValue`] typed accessors.
+/// - All `Slot` indices are contiguous within `0..slots.len()`.
+/// - Dependency ordering across concurrent tasks is managed externally by the
+///   scheduler or host.
 ///
-/// The RuntimeTask assumes that every instruction it receives has already
-/// been fully type-checked and validated by the Verifier. It therefore
-/// trusts that each instruction is well-formed and that all types involved
-/// during execution are consistent with the verified program. The
-/// RuntimeTask does not perform runtime type validation of instructions,
-/// their type relationships, or Slot assignments.
-///
-/// The Verifier is responsible for determining the Slot layout and the
-/// number of Slots required by the program. The RuntimeTask initializes
-/// all Slots before execution and subsequently only reads from or replaces
-/// their values. A Slot has a fixed type determined by the verified
-/// program, while the value stored in a Slot may change during execution.
-///
-/// Any undefined behavior resulting from the Verifier failing to validate
-/// an instruction correctly, accepting an invalid type, providing
-/// inconsistent type information, or producing an invalid Slot layout is
-/// outside the responsibility of the RuntimeTask.
-///
-/// All Slot indices must be contiguous. Using non-contiguous Slot indices
-/// results in undefined behavior.
+/// # Exclusions
+/// - Does not persist `global_memory` across ticks (tick reset is owned by the
+///   outer runtime orchestrator).
+/// - Does not inspect or enforce CFG initialization paths statically.
 pub struct RuntimeTask {
     pub logger_sender: Sender<RuntimeTaskEvent>,
     pub virtual_machine_identifier: RuntimeTaskIdentifier,
@@ -92,6 +89,8 @@ pub struct RuntimeTask {
 }
 
 impl RuntimeTask {
+    /// Creates a new [`RuntimeTask`] starting at instruction pointer `0` with
+    /// `slots_size` slots initialized to [`RuntimeValue::Uninitialized`].
     pub fn new(
         logger_sender: Sender<RuntimeTaskEvent>,
         self_identifier: RuntimeTaskIdentifier,
@@ -111,6 +110,7 @@ impl RuntimeTask {
         )
     }
 
+    /// Creates a [`RuntimeTask`] initialized at an explicit `instruction_pointer`.
     pub fn with_instruction_pointer(
         logger_sender: Sender<RuntimeTaskEvent>,
         virtual_machine_identifier: RuntimeTaskIdentifier,
@@ -133,6 +133,14 @@ impl RuntimeTask {
         }
     }
 
+    /// Clones shared runtime environment handles (`logger_sender`, `global_memory`,
+    /// `modification_namespace_list`) to construct a child [`RuntimeTask`].
+    ///
+    /// # Constraints
+    /// - Populates both `input_slots` and `slots[0..N]` positionally.
+    /// - Unused by [`Scheduler`](crate::runtime_task::scheduler::Scheduler),
+    ///   which constructs child tasks directly via [`RuntimeTask::new`]; kept for
+    ///   direct callers.
     pub fn call_function(
         &self,
         virtual_machine_identifier: RuntimeTaskIdentifier,
@@ -159,8 +167,6 @@ impl RuntimeTask {
             output_slots: Vec::new(),
         }
     }
-
-    // ── Helpers ──────────────────────────────────────────────────────────────
 
     fn emit(&self, event: RuntimeTaskEvent) {
         _ = self.logger_sender.try_send(event);
@@ -194,8 +200,8 @@ impl RuntimeTask {
         format!("slot_{slot}")
     }
 
-    /// Read a slot. Traps with `VerifierBug` if the slot index is out of bounds,
-    /// or with `UninitializedSlotTrap` if the slot still holds `Uninitialized`.
+    /// Reads `slot`, returning `TrapReason::VerifierBug` if out of bounds or
+    /// `TrapReason::UninitializedSlotTrap` if still [`RuntimeValue::Uninitialized`].
     fn read(&self, slot: Slot) -> Result<Arc<RuntimeValue>, RuntimeTaskTrap> {
         let value = self
             .slots
@@ -210,6 +216,7 @@ impl RuntimeTask {
         Ok(value)
     }
 
+    /// Overwrites `slot` in place and emits a [`StateChange`] diagnostic event.
     fn write(&mut self, slot: Slot, value: Arc<RuntimeValue>) -> Result<(), RuntimeTaskTrap> {
         let index = slot as usize;
 
@@ -229,12 +236,22 @@ impl RuntimeTask {
         Ok(())
     }
 
-    // ── Main loop ─────────────────────────────────────────────────────────────
-
+    /// Runs instructions from the current `instruction_pointer` with no step or
+    /// wall-clock budget until yielding or halting.
     pub fn run_until_yield(&mut self) -> Result<RuntimeTaskYield, RuntimeTaskTrap> {
         self.run_until_yield_with_budget(None, None)
     }
 
+    /// Runs instructions until yielding (`Call` or `Return`), reaching the end
+    /// of the instruction stream (`Finished`), trapping, or exceeding `max_steps`
+    /// or `deadline`.
+    ///
+    /// # Contract
+    /// - Reaching `instruction_pointer >= instructions.len()` is a normal halt
+    ///   (`RuntimeTaskYield::Finished`); ending with `ReturnDefinedCall` is not
+    ///   required unless explicit early return or return values are needed.
+    /// - Traps and budget overruns emit `Trap` and `ExecutionFinished` events
+    ///   before returning `Err(trap)`.
     pub fn run_until_yield_with_budget(
         &mut self,
         max_steps: Option<u64>,
@@ -317,6 +334,12 @@ impl RuntimeTask {
         Ok(RuntimeTaskYield::Finished)
     }
 
+    /// Writes returned call results into the caller's destination slots in place
+    /// and advances `instruction_pointer` past the suspended `DefinedCall`.
+    ///
+    /// # Assumptions
+    /// - Caller's `instruction_pointer` currently points at the yielded
+    ///   `DefinedCall` instruction.
     pub fn resume_call(
         &mut self,
         values: impl IntoIterator<Item = (Slot, Arc<RuntimeValue>)>,
@@ -330,11 +353,8 @@ impl RuntimeTask {
         Ok(())
     }
 
-    // ── Instruction dispatch ──────────────────────────────────────────────────
-
     fn execute(&mut self, instr: &ConcreteInstruction) -> Result<ExecutionResult, RuntimeTaskTrap> {
         match instr {
-            // ── Bind ──────────────────────────────────────────────────────────
             Instruction::Bind {
                 slot,
                 type_name,
@@ -347,7 +367,6 @@ impl RuntimeTask {
                 Ok(ExecutionResult::Advance)
             }
 
-            // ── Call ──────────────────────────────────────────────────────────
             Instruction::Call {
                 function_name,
                 inputs,
@@ -363,7 +382,6 @@ impl RuntimeTask {
                 Ok(ExecutionResult::Advance)
             }
 
-            // ── Jump ──────────────────────────────────────────────────────────
             Instruction::Jump { target_position } => {
                 self.log(
                     RuntimeTaskLogLevel::Debug,
@@ -372,7 +390,6 @@ impl RuntimeTask {
                 Ok(ExecutionResult::Goto(*target_position))
             }
 
-            // ── ConditionalJump ───────────────────────────────────────────────
             Instruction::ConditionalJump {
                 condition,
                 true_target_position,
@@ -407,7 +424,6 @@ impl RuntimeTask {
                 }))
             }
 
-            // ── SpecialCall ───────────────────────────────────────────────────
             Instruction::SpecialCall {
                 function_name,
                 inputs,
@@ -444,6 +460,8 @@ impl RuntimeTask {
                 function_identifier,
                 outputs,
             } => {
+                // Preserve values written earlier via `WriteOutputSlot` when
+                // `ReturnDefinedCall` uses an empty `outputs` list for early return.
                 let outputs = if outputs.is_empty() && !self.output_slots.is_empty() {
                     self.output_slots.clone()
                 } else {
@@ -462,18 +480,22 @@ impl RuntimeTask {
         }
     }
 
-    // ── Function dispatch ─────────────────────────────────────────────────────
-
-    fn dispatch(&self, func: Functions, arguments: &[Arc<RuntimeValue>]) -> Result<Arc<RuntimeValue>, RuntimeTaskTrap> {
+    /// Dispatches a pure built-in [`Functions`] operation against pre-read slot arguments.
+    fn dispatch(
+        &self,
+        func: Functions,
+        arguments: &[Arc<RuntimeValue>],
+    ) -> Result<Arc<RuntimeValue>, RuntimeTaskTrap> {
         match func {
-            // ── Integer arithmetic ────────────────────────────────────────────
             Functions::AddInteger => {
                 if arguments.len() != 2 {
                     return Err(self.trap(TrapReason::VerifierBug(
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Integer(arguments[0].integer().wrapping_add(*arguments[1].integer()))))
+                Ok(Arc::new(RuntimeValue::Integer(
+                    arguments[0].integer().wrapping_add(*arguments[1].integer()),
+                )))
             }
             Functions::SubInteger => {
                 if arguments.len() != 2 {
@@ -481,7 +503,9 @@ impl RuntimeTask {
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Integer(arguments[0].integer().wrapping_sub(*arguments[1].integer()))))
+                Ok(Arc::new(RuntimeValue::Integer(
+                    arguments[0].integer().wrapping_sub(*arguments[1].integer()),
+                )))
             }
             Functions::MulInteger => {
                 if arguments.len() != 2 {
@@ -489,7 +513,9 @@ impl RuntimeTask {
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Integer(arguments[0].integer().wrapping_mul(*arguments[1].integer()))))
+                Ok(Arc::new(RuntimeValue::Integer(
+                    arguments[0].integer().wrapping_mul(*arguments[1].integer()),
+                )))
             }
             Functions::DivInteger => {
                 if arguments.len() != 2 {
@@ -501,7 +527,9 @@ impl RuntimeTask {
                 if *right_hand_side == 0 {
                     return Err(self.trap(TrapReason::DivisionByZero));
                 }
-                Ok(Arc::new(RuntimeValue::Integer(arguments[0].integer().wrapping_div(*right_hand_side))))
+                Ok(Arc::new(RuntimeValue::Integer(
+                    arguments[0].integer().wrapping_div(*right_hand_side),
+                )))
             }
             Functions::RemInteger => {
                 if arguments.len() != 2 {
@@ -513,7 +541,9 @@ impl RuntimeTask {
                 if *right_hand_side == 0 {
                     return Err(self.trap(TrapReason::DivisionByZero));
                 }
-                Ok(Arc::new(RuntimeValue::Integer(arguments[0].integer().wrapping_rem(*right_hand_side))))
+                Ok(Arc::new(RuntimeValue::Integer(
+                    arguments[0].integer().wrapping_rem(*right_hand_side),
+                )))
             }
             Functions::RemEuclidInteger => {
                 if arguments.len() != 2 {
@@ -525,7 +555,9 @@ impl RuntimeTask {
                 if *right_hand_side == 0 {
                     return Err(self.trap(TrapReason::DivisionByZero));
                 }
-                Ok(Arc::new(RuntimeValue::Integer(arguments[0].integer().wrapping_rem_euclid(*right_hand_side))))
+                Ok(Arc::new(RuntimeValue::Integer(
+                    arguments[0].integer().wrapping_rem_euclid(*right_hand_side),
+                )))
             }
             Functions::PowInteger => {
                 if arguments.len() != 2 {
@@ -539,14 +571,15 @@ impl RuntimeTask {
                 Ok(Arc::new(RuntimeValue::Integer(base.wrapping_pow(exp_u))))
             }
 
-            // ── Float arithmetic ──────────────────────────────────────────────
             Functions::AddFloat => {
                 if arguments.len() != 2 {
                     return Err(self.trap(TrapReason::VerifierBug(
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Float(arguments[0].float() + arguments[1].float())))
+                Ok(Arc::new(RuntimeValue::Float(
+                    arguments[0].float() + arguments[1].float(),
+                )))
             }
             Functions::SubFloat => {
                 if arguments.len() != 2 {
@@ -554,7 +587,9 @@ impl RuntimeTask {
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Float(arguments[0].float() - arguments[1].float())))
+                Ok(Arc::new(RuntimeValue::Float(
+                    arguments[0].float() - arguments[1].float(),
+                )))
             }
             Functions::MulFloat => {
                 if arguments.len() != 2 {
@@ -562,7 +597,9 @@ impl RuntimeTask {
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Float(arguments[0].float() * arguments[1].float())))
+                Ok(Arc::new(RuntimeValue::Float(
+                    arguments[0].float() * arguments[1].float(),
+                )))
             }
             Functions::DivFloat => {
                 if arguments.len() != 2 {
@@ -570,7 +607,9 @@ impl RuntimeTask {
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Float(arguments[0].float() / arguments[1].float())))
+                Ok(Arc::new(RuntimeValue::Float(
+                    arguments[0].float() / arguments[1].float(),
+                )))
             }
             Functions::PowFloat => {
                 if arguments.len() != 2 {
@@ -578,17 +617,20 @@ impl RuntimeTask {
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Float(arguments[0].float().powf(*arguments[1].float()))))
+                Ok(Arc::new(RuntimeValue::Float(
+                    arguments[0].float().powf(*arguments[1].float()),
+                )))
             }
 
-            // ── Integer comparisons ───────────────────────────────────────────
             Functions::EqualInteger => {
                 if arguments.len() != 2 {
                     return Err(self.trap(TrapReason::VerifierBug(
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Boolean(arguments[0].integer() == arguments[1].integer())))
+                Ok(Arc::new(RuntimeValue::Boolean(
+                    arguments[0].integer() == arguments[1].integer(),
+                )))
             }
             Functions::NotEqualInteger => {
                 if arguments.len() != 2 {
@@ -596,7 +638,9 @@ impl RuntimeTask {
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Boolean(arguments[0].integer() != arguments[1].integer())))
+                Ok(Arc::new(RuntimeValue::Boolean(
+                    arguments[0].integer() != arguments[1].integer(),
+                )))
             }
             Functions::GreaterThanInteger => {
                 if arguments.len() != 2 {
@@ -604,7 +648,9 @@ impl RuntimeTask {
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Boolean(arguments[0].integer() > arguments[1].integer())))
+                Ok(Arc::new(RuntimeValue::Boolean(
+                    arguments[0].integer() > arguments[1].integer(),
+                )))
             }
             Functions::LessThanInteger => {
                 if arguments.len() != 2 {
@@ -612,17 +658,20 @@ impl RuntimeTask {
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Boolean(arguments[0].integer() < arguments[1].integer())))
+                Ok(Arc::new(RuntimeValue::Boolean(
+                    arguments[0].integer() < arguments[1].integer(),
+                )))
             }
 
-            // ── Float comparisons ─────────────────────────────────────────────
             Functions::GreaterThanFloat => {
                 if arguments.len() != 2 {
                     return Err(self.trap(TrapReason::VerifierBug(
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Boolean(arguments[0].float() > arguments[1].float())))
+                Ok(Arc::new(RuntimeValue::Boolean(
+                    arguments[0].float() > arguments[1].float(),
+                )))
             }
             Functions::LessThanFloat => {
                 if arguments.len() != 2 {
@@ -630,10 +679,11 @@ impl RuntimeTask {
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Boolean(arguments[0].float() < arguments[1].float())))
+                Ok(Arc::new(RuntimeValue::Boolean(
+                    arguments[0].float() < arguments[1].float(),
+                )))
             }
 
-            // ── Boolean logic ─────────────────────────────────────────────────
             Functions::Not => {
                 if arguments.len() != 1 {
                     return Err(self.trap(TrapReason::VerifierBug(
@@ -648,7 +698,9 @@ impl RuntimeTask {
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Boolean(*arguments[0].boolean() && *arguments[1].boolean())))
+                Ok(Arc::new(RuntimeValue::Boolean(
+                    *arguments[0].boolean() && *arguments[1].boolean(),
+                )))
             }
             Functions::Or => {
                 if arguments.len() != 2 {
@@ -656,7 +708,9 @@ impl RuntimeTask {
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Boolean(*arguments[0].boolean() || *arguments[1].boolean())))
+                Ok(Arc::new(RuntimeValue::Boolean(
+                    *arguments[0].boolean() || *arguments[1].boolean(),
+                )))
             }
             Functions::Xor => {
                 if arguments.len() != 2 {
@@ -664,17 +718,20 @@ impl RuntimeTask {
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Boolean(*arguments[0].boolean() ^ *arguments[1].boolean())))
+                Ok(Arc::new(RuntimeValue::Boolean(
+                    *arguments[0].boolean() ^ *arguments[1].boolean(),
+                )))
             }
 
-            // ── String operations ─────────────────────────────────────────────
             Functions::EqualString => {
                 if arguments.len() != 2 {
                     return Err(self.trap(TrapReason::VerifierBug(
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Boolean(arguments[0].string() == arguments[1].string())))
+                Ok(Arc::new(RuntimeValue::Boolean(
+                    arguments[0].string() == arguments[1].string(),
+                )))
             }
             Functions::StringLength => {
                 if arguments.len() != 1 {
@@ -682,7 +739,9 @@ impl RuntimeTask {
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Integer(arguments[0].string().chars().count() as i64)))
+                Ok(Arc::new(RuntimeValue::Integer(
+                    arguments[0].string().chars().count() as i64,
+                )))
             }
             Functions::StringGetChar => {
                 if arguments.len() != 2 {
@@ -706,7 +765,6 @@ impl RuntimeTask {
                 Ok(Arc::new(RuntimeValue::Char(chars[i])))
             }
 
-            // ── Vector get ────────────────────────────────────────────────────
             Functions::VectorGet => {
                 if arguments.len() != 2 {
                     return Err(self.trap(TrapReason::VerifierBug(
@@ -733,7 +791,6 @@ impl RuntimeTask {
                 })
             }
 
-            // ── Vector init ───────────────────────────────────────────────────
             Functions::VectorNew => {
                 if !arguments.is_empty() {
                     return Err(self.trap(TrapReason::VerifierBug(
@@ -743,7 +800,6 @@ impl RuntimeTask {
                 Ok(Arc::new(RuntimeValue::Vector(InnerPersistentVector::new())))
             }
 
-            // ── Vector push ───────────────────────────────────────────────────
             Functions::VectorPush => {
                 if arguments.len() != 2 {
                     return Err(self.trap(TrapReason::VerifierBug(
@@ -755,7 +811,6 @@ impl RuntimeTask {
                 Ok(Arc::new(RuntimeValue::Vector(v)))
             }
 
-            // ── Vector pop ────────────────────────────────────────────────────
             Functions::VectorPop => {
                 if arguments.len() != 1 {
                     return Err(self.trap(TrapReason::VerifierBug(
@@ -773,14 +828,16 @@ impl RuntimeTask {
                 Ok(Arc::new(RuntimeValue::Vector(v)))
             }
 
-            // ── Option / Result inspection ────────────────────────────────────
             Functions::IsSome => {
                 if arguments.len() != 1 {
                     return Err(self.trap(TrapReason::VerifierBug(
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Boolean(matches!(&*arguments[0], RuntimeValue::Option(Some(_))))))
+                Ok(Arc::new(RuntimeValue::Boolean(matches!(
+                    &*arguments[0],
+                    RuntimeValue::Option(Some(_))
+                ))))
             }
             Functions::IsNone => {
                 if arguments.len() != 1 {
@@ -788,7 +845,10 @@ impl RuntimeTask {
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Boolean(matches!(&*arguments[0], RuntimeValue::Option(None)))))
+                Ok(Arc::new(RuntimeValue::Boolean(matches!(
+                    &*arguments[0],
+                    RuntimeValue::Option(None)
+                ))))
             }
             Functions::IsOk => {
                 if arguments.len() != 1 {
@@ -796,7 +856,10 @@ impl RuntimeTask {
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Boolean(matches!(&*arguments[0], RuntimeValue::Result(Ok(_))))))
+                Ok(Arc::new(RuntimeValue::Boolean(matches!(
+                    &*arguments[0],
+                    RuntimeValue::Result(Ok(_))
+                ))))
             }
             Functions::IsErr => {
                 if arguments.len() != 1 {
@@ -804,10 +867,12 @@ impl RuntimeTask {
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Boolean(matches!(&*arguments[0], RuntimeValue::Result(Err(_))))))
+                Ok(Arc::new(RuntimeValue::Boolean(matches!(
+                    &*arguments[0],
+                    RuntimeValue::Result(Err(_))
+                ))))
             }
 
-            // ── UnwrapSome ────────────────────────────────────────────────────
             Functions::UnwrapSome => {
                 if arguments.len() != 1 {
                     return Err(self.trap(TrapReason::VerifierBug(
@@ -821,7 +886,6 @@ impl RuntimeTask {
                 }
             }
 
-            // ── UnwrapOk ──────────────────────────────────────────────────────
             Functions::UnwrapOk => {
                 if arguments.len() != 1 {
                     return Err(self.trap(TrapReason::VerifierBug(
@@ -835,7 +899,6 @@ impl RuntimeTask {
                 }
             }
 
-            // ── UnwrapErr ─────────────────────────────────────────────────────
             Functions::UnwrapErr => {
                 if arguments.len() != 1 {
                     return Err(self.trap(TrapReason::VerifierBug(
@@ -903,8 +966,13 @@ impl RuntimeTask {
         }
     }
 
-    // ── Special function dispatch ─────────────────────────────────────────────
-
+    /// Dispatches a privileged [`SpecialFunctions`] operation with access to
+    /// global memory, instruction position, permitted namespaces, and `input_slots`/`output_slots`.
+    ///
+    /// # Constraints
+    /// - `WriteGlobalMemory` rejects namespaces absent from `modification_namespace_list`.
+    /// - `WriteOutputSlot` requires contiguous appends (`index <= self.output_slots.len()`)
+    ///   so `output_slots` never contains `Uninitialized` gaps.
     fn special_dispatch(
         &mut self,
         special_functions: SpecialFunctions,
@@ -921,22 +989,26 @@ impl RuntimeTask {
                 let identifier = arguments[1].string();
                 let key = (Namespace(namespace.clone()), Identifier(identifier.clone()));
                 let value = match self.global_memory.try_get(&key) {
-                    TryResult::Present(value) => RuntimeValue::Result(Ok(Arc::new(value.value().clone()))),
+                    TryResult::Present(value) => {
+                        RuntimeValue::Result(Ok(Arc::new(value.value().clone())))
+                    }
                     TryResult::Absent => {
                         self.log(
                             RuntimeTaskLogLevel::Debug,
                             "read to global memory empty space".to_string(),
                         );
-                        RuntimeValue::Result(Err(Arc::new(RuntimeValue::String(Arc::from("absent")))))
+                        RuntimeValue::Result(Err(Arc::new(RuntimeValue::String(Arc::from(
+                            "absent",
+                        )))))
                     }
                     TryResult::Locked => {
                         self.log(
                             RuntimeTaskLogLevel::Warn,
                             "global memory is blocking is try read".to_string(),
                         );
-                        RuntimeValue::Result(Err(Arc::new(RuntimeValue::String(
-                            Arc::from("global memory is blocking"),
-                        ))))
+                        RuntimeValue::Result(Err(Arc::new(RuntimeValue::String(Arc::from(
+                            "global memory is blocking",
+                        )))))
                     }
                 };
                 Ok(Arc::new(value))
@@ -975,9 +1047,9 @@ impl RuntimeTask {
                             RuntimeTaskLogLevel::Warn,
                             "global memory is blocking is try write".to_string(),
                         );
-                        RuntimeValue::Result(Err(Arc::new(RuntimeValue::String(
-                            Arc::from("global memory is blocking"),
-                        ))))
+                        RuntimeValue::Result(Err(Arc::new(RuntimeValue::String(Arc::from(
+                            "global memory is blocking",
+                        )))))
                     }
                 };
                 Ok(Arc::new(value))
@@ -989,7 +1061,9 @@ impl RuntimeTask {
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Integer(self.instruction_pointer as i64)))
+                Ok(Arc::new(RuntimeValue::Integer(
+                    self.instruction_pointer as i64,
+                )))
             }
 
             SpecialFunctions::GetModificationNamespaceList => {
@@ -1065,30 +1139,36 @@ impl RuntimeTask {
     }
 }
 
-// ── Literal conversion ────────────────────────────────────────────────────────
-
-/// Returns `None` if the literal variant does not match the declared type,
-/// which indicates the instruction stream was not verified before execution.
+/// Converts a primitive [`Literal`] into a [`RuntimeValue`] when it matches `primitive_type`.
+///
+/// Returns `None` on mismatch, indicating an unverified or malformed instruction stream.
 fn parse_literal(primitive_type: &PrimitiveType, lit: &Literal) -> Option<RuntimeValue> {
     match (primitive_type, lit) {
         (PrimitiveType::Unit, Literal::Unit) => Some(RuntimeValue::Unit),
         (PrimitiveType::Integer, Literal::Integer(n)) => Some(RuntimeValue::Integer(*n)),
         (PrimitiveType::Float, Literal::Float(f)) => Some(RuntimeValue::Float(*f)),
-        (PrimitiveType::String, Literal::String(s)) => Some(RuntimeValue::String(Arc::from(s.clone()))),
+        (PrimitiveType::String, Literal::String(s)) => {
+            Some(RuntimeValue::String(Arc::from(s.clone())))
+        }
         (PrimitiveType::Char, Literal::Char(c)) => Some(RuntimeValue::Char(*c)),
         (PrimitiveType::Boolean, Literal::Boolean(b)) => Some(RuntimeValue::Boolean(*b)),
         _ => None,
     }
 }
 
-// ── Logger ────────────────────────────────────────────────────────────────────
-
+/// Blocking consumer that prints [`RuntimeTaskEvent`] records received from one
+/// or more [`RuntimeTask`] instances until all event senders are dropped.
+///
+/// # Exclusions
+/// - Does not exit on individual `ExecutionFinished` events so multiple tasks
+///   sharing a logger sender can complete within the same session.
 pub struct Logger {
     channel_receiver: Receiver<RuntimeTaskEvent>,
     verbose: bool,
 }
 
 impl Logger {
+    /// Creates a non-verbose [`Logger`] reading from `rx`.
     pub fn new(rx: Receiver<RuntimeTaskEvent>) -> Self {
         Self {
             channel_receiver: rx,
@@ -1096,11 +1176,13 @@ impl Logger {
         }
     }
 
+    /// Enables or disables printing slot `StateChange` events.
     pub fn with_verbose(mut self, v: bool) -> Self {
         self.verbose = v;
         self
     }
 
+    /// Consumes and prints events until the channel closes.
     pub fn run(&self) {
         while let Ok(event) = self.channel_receiver.recv() {
             match event.virtual_machine_event_kind {

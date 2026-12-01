@@ -15,12 +15,12 @@
 pub mod helper;
 mod mod_metadata;
 
-use std::sync::Arc;
 use dashmap::{DashMap, DashSet};
-use serde::{Deserialize, Serialize, Serializer};
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::ser::SerializeMap;
+use serde::{Deserialize, Serialize, Serializer};
 use std::fmt;
+use std::sync::Arc;
 
 fn serialize_optional_object<T: Serialize, S: Serializer>(
     value: &Option<T>,
@@ -85,9 +85,15 @@ fn deserialize_optional_object<'de, T: Deserialize<'de>, D: serde::Deserializer<
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct State {
     root: StateRoot,
-    #[serde(serialize_with = "serialize_optional_object", deserialize_with = "deserialize_optional_object")]
+    #[serde(
+        serialize_with = "serialize_optional_object",
+        deserialize_with = "deserialize_optional_object"
+    )]
     tag_tree: Option<TagTree>,
-    #[serde(serialize_with = "serialize_optional_object", deserialize_with = "deserialize_optional_object")]
+    #[serde(
+        serialize_with = "serialize_optional_object",
+        deserialize_with = "deserialize_optional_object"
+    )]
     custom_type: Option<CustomType<CustomTypeVariant>>,
 }
 
@@ -95,7 +101,11 @@ impl State {
     /// Creates an initial `State` populated with a default [`StateRoot`] and no
     /// `tag_tree` or `custom_type` overrides.
     pub fn new() -> Self {
-        Self { root: StateRoot::new(), tag_tree: None, custom_type: None }
+        Self {
+            root: StateRoot::new(),
+            tag_tree: None,
+            custom_type: None,
+        }
     }
 }
 
@@ -121,7 +131,16 @@ impl StateRoot {
     /// Creates a blank [`StateRoot`] with empty identifiers, version `0`, and
     /// `CustomType::null()` content.
     pub fn new() -> Self {
-        Self { state_tags: DashSet::new(), content_tags: DashSet::new(), kind_identifier: Identifier(Arc::from("")), kind_namespace: Namespace(Arc::from("")), game_identifier: Identifier(Arc::from("")), game_namespace: Namespace(Arc::from("")), schema_version: 0, content: Content::new() }
+        Self {
+            state_tags: DashSet::new(),
+            content_tags: DashSet::new(),
+            kind_identifier: Identifier(Arc::from("")),
+            kind_namespace: Namespace(Arc::from("")),
+            game_identifier: Identifier(Arc::from("")),
+            game_namespace: Namespace(Arc::from("")),
+            schema_version: 0,
+            content: Content::new(),
+        }
     }
 }
 
@@ -144,7 +163,13 @@ impl Content {
     /// Creates a [`Content`] node initialized with empty tags and a built-in
     /// `none` (`null`) value.
     pub fn new() -> Self {
-        Self { type_tags: DashSet::new(), value_tags: DashSet::new(), type_identifier: Identifier(Arc::from("")), type_namespace: Namespace(Arc::from("")), value: CustomType::null() }
+        Self {
+            type_tags: DashSet::new(),
+            value_tags: DashSet::new(),
+            type_identifier: Identifier(Arc::from("")),
+            type_namespace: Namespace(Arc::from("")),
+            value: CustomType::null(),
+        }
     }
 }
 
@@ -161,19 +186,34 @@ impl Content {
 pub struct Tag {
     tag_identifier: Identifier,
     tag_namespace: Namespace,
-    #[serde(serialize_with = "serialize_optional_object", deserialize_with = "deserialize_optional_object")]
-    sub_tag: Option<Arc<Tag>>
+    #[serde(
+        serialize_with = "serialize_optional_object",
+        deserialize_with = "deserialize_optional_object"
+    )]
+    sub_tag: Option<Arc<Tag>>,
 }
 
 impl Tag {
     /// Constructs a [`Tag`] with the given identifier, namespace, and optional child segment.
-    pub fn new(tag_identifier: Identifier, tag_namespace: Namespace, sub_tag: Option<Arc<Tag>>) -> Self {
-        Self { tag_identifier, tag_namespace, sub_tag }
+    pub fn new(
+        tag_identifier: Identifier,
+        tag_namespace: Namespace,
+        sub_tag: Option<Arc<Tag>>,
+    ) -> Self {
+        Self {
+            tag_identifier,
+            tag_namespace,
+            sub_tag,
+        }
     }
 
     /// Returns the built-in `builtin_v0:none` tag.
     pub fn builtin_v0_none() -> Self {
-        Self::new(Identifier(Arc::from("builtin_v0")), Namespace(Arc::from("none")), None)
+        Self::new(
+            Identifier(Arc::from("builtin_v0")),
+            Namespace(Arc::from("none")),
+            None,
+        )
     }
 }
 
@@ -209,8 +249,14 @@ struct TagTreeNodeWire {
 
 impl Serialize for TagTree {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        TagTreeWire { tree: self.tree.iter().map(|entry| tree_node_to_wire(entry.key(), entry.value())).collect() }
-            .serialize(serializer)
+        TagTreeWire {
+            tree: self
+                .tree
+                .iter()
+                .map(|entry| tree_node_to_wire(entry.key(), entry.value()))
+                .collect(),
+        }
+        .serialize(serializer)
     }
 }
 
@@ -231,7 +277,9 @@ impl<'de> Deserialize<'de> for TagTree {
 }
 
 fn tree_node_to_wire(key: &(Identifier, Namespace), value: &TagTree) -> TagTreeNodeWire {
-    let children: Vec<_> = value.tree.iter()
+    let children: Vec<_> = value
+        .tree
+        .iter()
         .map(|entry| tree_node_to_wire(entry.key(), entry.value()))
         .collect();
     // A child whose identifier was omitted is an omitted built-in branch.
@@ -251,9 +299,7 @@ fn tree_node_to_wire(key: &(Identifier, Namespace), value: &TagTree) -> TagTreeN
 fn tree_node_from_wire(
     node: TagTreeNodeWire,
 ) -> Result<((Identifier, Namespace), TagTree), String> {
-    if node.identifier.is_none()
-        && node.children.iter().any(|child| child.identifier.is_some())
-    {
+    if node.identifier.is_none() && node.children.iter().any(|child| child.identifier.is_some()) {
         return Err(
             "a built-in Tag identifier may be omitted only when all child identifiers are omitted"
                 .to_owned(),
@@ -279,9 +325,15 @@ fn tree_node_from_wire(
     Ok(((identifier, node.namespace), TagTree { tree: children }))
 }
 
-fn validate_builtin_namespace(identifier: &Identifier, namespace: &Namespace) -> Result<(), String> {
+fn validate_builtin_namespace(
+    identifier: &Identifier,
+    namespace: &Namespace,
+) -> Result<(), String> {
     if identifier.0.starts_with("builtin_") && !is_known_builtin_namespace(identifier, namespace) {
-        return Err(format!("unknown built-in Tag namespace: {}:{}", identifier.0, namespace.0));
+        return Err(format!(
+            "unknown built-in Tag namespace: {}:{}",
+            identifier.0, namespace.0
+        ));
     }
     Ok(())
 }
@@ -291,13 +343,19 @@ fn infer_builtin_identifier(namespace: &Namespace) -> Result<Identifier, String>
     if is_known_builtin_namespace(&identifier, namespace) {
         Ok(identifier)
     } else {
-        Err(format!("cannot infer a built-in Tag identifier for namespace `{}`", namespace.0))
+        Err(format!(
+            "cannot infer a built-in Tag identifier for namespace `{}`",
+            namespace.0
+        ))
     }
 }
 
 fn is_known_builtin_namespace(identifier: &Identifier, namespace: &Namespace) -> bool {
     identifier.0.as_ref() == "builtin_v0"
-        && matches!(namespace.0.as_ref(), "none" | "bool" | "integer" | "float" | "string" | "list" | "map" | "type")
+        && matches!(
+            namespace.0.as_ref(),
+            "none" | "bool" | "integer" | "float" | "string" | "list" | "map" | "type"
+        )
 }
 
 /// Generic wrapper pairing a value payload `T` with independent `kind_tags`,
@@ -308,13 +366,19 @@ pub struct CustomType<T> {
     content_tags: DashSet<Tag>,
     kind_identifier: Identifier,
     kind_namespace: Namespace,
-    content: T
+    content: T,
 }
 
 impl CustomType<CustomTypeVariant> {
     /// Creates a `builtin_v0:none` value node with `BuiltinV0TypeNone` content.
     pub fn null() -> Self {
-        Self { kind_identifier: Identifier(Arc::from("builtin_v0")), kind_namespace: Namespace(Arc::from("none")), kind_tags: DashSet::from_iter([Tag::builtin_v0_none()]), content_tags: DashSet::new(), content: CustomTypeVariant::BuiltinV0TypeNone }
+        Self {
+            kind_identifier: Identifier(Arc::from("builtin_v0")),
+            kind_namespace: Namespace(Arc::from("none")),
+            kind_tags: DashSet::from_iter([Tag::builtin_v0_none()]),
+            content_tags: DashSet::new(),
+            content: CustomTypeVariant::BuiltinV0TypeNone,
+        }
     }
 }
 
@@ -449,7 +513,7 @@ enum InputVariation {
     Select(u64),
     Number(InputVariationNumber),
     Text(String),
-    Custom(InputVariationCustom)
+    Custom(InputVariationCustom),
 }
 
 /// Numeric variants supported by [`InputVariation`].
@@ -463,7 +527,7 @@ enum InputVariationNumber {
 /// Custom structured input carrying `namespace:snake_case` tag labels and a typed payload.
 struct InputVariationCustom {
     tag_content: Vec<String>,
-    value: InputVariationCustomValue
+    value: InputVariationCustomValue,
 }
 
 /// Recursive payload variants for [`InputVariationCustom`].

@@ -1,3 +1,18 @@
+/// Generates a `#[repr(usize)]` function enum alongside a compile-time
+/// `FunctionRegistry` table of signature builders.
+///
+/// # Contract
+/// - Discriminants are assigned sequentially starting at `0` in declaration order,
+///   matching the exact index of each builder in `$registry_name`.
+/// - Exposes `COUNT` as the total number of declared variants.
+///
+/// # Assumptions
+/// - Every variant's discriminant (`variant as usize`) is a valid index into
+///   `$registry_name.builders`.
+///
+/// # Exclusions
+/// - Does not verify that VM runtime dispatch arms match the declared
+///   signatures; runtime dispatch parity must be maintained separately.
 #[macro_export]
 macro_rules! define_function_registry {
     (

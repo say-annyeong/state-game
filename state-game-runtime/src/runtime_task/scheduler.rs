@@ -1,3 +1,14 @@
+//! Cooperative VM task scheduler managing task lifecycles, synchronous call
+//! handoffs, trap propagation, and tick-level execution budgets.
+//!
+//! # Intent
+//! Coordinates `RuntimeTask` instances within a single tick without exposing
+//! task channels, slot tables, or yield plumbing outside `state-game-runtime`.
+//!
+//! # Exclusions
+//! - Does not clear `global_memory` between ticks (owned by the outer engine).
+//! - Does not enforce `SchedulerOption::max_cpu_using` yet (reserved field).
+
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
@@ -9,27 +20,30 @@ use dashmap::DashMap;
 use state_game_core::{Identifier, Namespace};
 
 use crate::runtime_task::{
-    event::{
-        RuntimeTaskEvent, RuntimeTaskTrap, RuntimeTaskYield, TrapReason,
-    },
+    event::{RuntimeTaskEvent, RuntimeTaskTrap, RuntimeTaskYield, TrapReason},
     instruction::{ConcreteInstruction, FunctionIdentifier, RuntimeTaskIdentifier, Slot},
     runtime_task::RuntimeTask,
     types::RuntimeValue,
     verifier::virtual_machine_instruction_metadata::ConcreteFunctionMetadata,
 };
 
+/// Resource limits and scheduling options applied to a single [`Scheduler::tick`] call.
+///
+/// # Constraints
+/// - `max_cpu_using` is reserved for future OS-level CPU throttling and is not
+///   currently enforced.
+/// - `max_tick_duration` uses checked timestamp arithmetic so `Duration::MAX`
+///   disables the deadline without overflowing `Instant`.
 #[non_exhaustive]
 pub struct SchedulerOption {
-    /// CPU 사용률 상한 (0–100).
-    /// 향후 OS 수준 CPU 측정을 붙일 자리를 예약한다.
+    /// Upper CPU usage percentage target (`0..=100`).
+    /// Reserved for future OS-level CPU measurement; currently unenforced.
     pub max_cpu_using: u8,
-    /// 메모리 상한(MB).
+    /// Approximate memory ceiling in megabytes across active tasks and global memory.
     pub max_ram_using: u64,
-    /// 하나의 tick이 소비할 수 있는 최대 실행 시간.
-    /// `Duration::MAX`로 설정하면 사실상 제한 없음.
+    /// Maximum wall-clock duration allowed for a single tick (`Duration::MAX` = no limit).
     pub max_tick_duration: Duration,
-    /// 태스크 1회 실행(`run_until_yield_with_budget`)당 최대 명령 실행 수.
-    /// `None`이면 무제한.
+    /// Maximum instruction steps executed per `run_until_yield_with_budget` slice (`None` = unlimited).
     pub max_instructions_per_run: Option<u64>,
 }
 
@@ -44,60 +58,71 @@ impl Default for SchedulerOption {
     }
 }
 
-// ---------------------------------------------------------------------------
-// 태스크 상태
-// ---------------------------------------------------------------------------
-
-/// 각 RuntimeTask가 현재 어떤 상태인지를 나타낸다.
+/// Lifecycle state tracked by [`Scheduler`] for each spawned [`RuntimeTask`].
 enum TaskState {
-    /// 실행 준비 완료.
+    /// Ready to be executed or resumed.
     Ready,
 
-    /// DefinedCall을 yield했으며, 피호출 함수가 완료되기를 기다리는 중.
-    ///
-    /// - `callee_id`: 실행 중인 자식 태스크 식별자
-    /// - `destination_slots`: 자식 반환값을 기록할 슬롯 목록
+    /// Yielded on `DefinedCall` and suspended until `callee_id` terminates.
     WaitingForReturn {
         callee_id: RuntimeTaskIdentifier,
         destination_slots: Vec<Slot>,
     },
 
-    /// 정상 완료.
+    /// Completed normally via `Finished` or `ReturnDefinedCall`.
     Finished,
 
-    /// Trap 발생으로 종료.
+    /// Terminated abnormally due to a local trap, budget exhaustion, or child trap.
     Trapped(RuntimeTaskTrap),
 }
 
-// ---------------------------------------------------------------------------
-// Scheduler
-// ---------------------------------------------------------------------------
-
+/// Cooperative single-threaded VM task scheduler.
+///
+/// # Contract
+/// - Preserves positional argument ordering and duplicate slot values on `spawn`
+///   and `DefinedCall`, populating both `input_slots` and `slots[0..N]`.
+/// - Propagates `output_slots` to waiting parents on both `Finished` and `Return`.
+/// - Propagates child traps up the entire waiting ancestor chain (`ChildTaskTrapped`).
+/// - Aborts remaining active tasks with a budget trap when time or RAM limits
+///   are exceeded during a tick.
+///
+/// # Assumptions
+/// - `functions` has already passed lowering and verification (`verify()` returned no errors).
+/// - User-defined functions are looked up by `function_identifier` (first matching
+///   variant), consistent with non-specialized `DefinedCall` semantics.
+///
+/// # Exclusions
+/// - Completed (`Finished`/`Trapped`) tasks remain inspectable until
+///   [`Scheduler::clear_completed`] is called.
+/// - Diagnostic events are buffered in a bounded (`4096`) channel and dropped
+///   on overflow rather than blocking execution.
 pub struct Scheduler {
-    /// 검증을 통과한 함수 목록.
+    /// Verified function metadata and concrete instruction streams.
     functions: Vec<(ConcreteFunctionMetadata, Arc<[ConcreteInstruction]>)>,
 
-    /// 현재 활성 태스크 목록.
+    /// Registered task execution contexts keyed by task identifier.
     tasks: HashMap<RuntimeTaskIdentifier, RuntimeTask>,
 
-    /// 각 태스크의 실행 상태.
+    /// Lifecycle state for each task identifier.
     states: HashMap<RuntimeTaskIdentifier, TaskState>,
 
-    /// 다음 태스크 식별자 발급용 카운터.
+    /// Monotonic counter used to allocate fresh [`RuntimeTaskIdentifier`] values.
     next_task_id: RuntimeTaskIdentifier,
 
-    /// 모든 태스크가 공유하는 전역 메모리.
+    /// Shared global memory map accessible within a tick via special calls.
     global_memory: Arc<DashMap<(Namespace, Identifier), RuntimeValue>>,
 
-    /// 수정 가능한 네임스페이스 목록.
+    /// Namespaces this scheduler permits tasks to mutate in `global_memory`.
     modification_namespace_list: Arc<[Namespace]>,
 
-    /// 이벤트 로그 수신자
+    /// Bounded diagnostic log channel receiver drained via [`Scheduler::drain_logs`].
     _log_receiver: crossbeam_channel::Receiver<RuntimeTaskEvent>,
     log_sender: crossbeam_channel::Sender<RuntimeTaskEvent>,
 }
 
 impl Scheduler {
+    /// Creates a new [`Scheduler`] backed by verified `functions`, shared
+    /// `global_memory`, and permitted `modification_namespace_list`.
     pub fn new(
         functions: Vec<(ConcreteFunctionMetadata, Arc<[ConcreteInstruction]>)>,
         global_memory: Arc<DashMap<(Namespace, Identifier), RuntimeValue>>,
@@ -116,13 +141,12 @@ impl Scheduler {
         }
     }
 
-    // -----------------------------------------------------------------------
-    // 공개 API
-    // -----------------------------------------------------------------------
-
-    /// 특정 함수 식별자로 최상위 태스크를 생성해 스케줄러에 등록한다.
+    /// Spawns a top-level task for `function_identifier` with positional `input_slots`.
     ///
-    /// 반환값은 새로 생성된 태스크 식별자다.
+    /// # Contract
+    /// - Populates both `task.input_slots` (for `GetInputSlot`) and `task.slots[0..N]`
+    ///   (for direct slot-0..N argument access).
+    /// - Returns `None` if `function_identifier` is not registered in `functions`.
     pub fn spawn(
         &mut self,
         function_identifier: FunctionIdentifier,
@@ -154,7 +178,10 @@ impl Scheduler {
         Some(id)
     }
 
-    /// 기존 태스크의 `output_slots` 값을 그대로 새 태스크의 `input_slots`로 전달해 등록한다.
+    /// Spawns a new task for `function_identifier`, forwarding `source_task_id`'s
+    /// `output_slots` directly as the new task's `input_slots`.
+    ///
+    /// Returns `None` if either `source_task_id` or `function_identifier` does not exist.
     pub fn spawn_from_output(
         &mut self,
         function_identifier: FunctionIdentifier,
@@ -164,19 +191,26 @@ impl Scheduler {
         self.spawn(function_identifier, outputs)
     }
 
-    /// 한 tick을 실행한다.
+    /// Executes ready tasks until all tasks finish/trap or a tick budget is exceeded.
     ///
-    /// # 동작
+    /// # Contract
+    /// 1. Polls `Ready` tasks in FIFO queue order via `run_until_yield_with_budget`.
+    /// 2. Handles task yield outcomes:
+    ///    - `Finished`: delivers `task.output_slots` to any waiting parent and marks `Finished`.
+    ///    - `Call`: spawns a child task preserving positional `inputs` in both `input_slots`
+    ///      and `slots[0..N]`, suspends the parent in `WaitingForReturn`, and enqueues the child.
+    ///    - `Return`: delivers explicit `outputs` (falling back to `output_slots` when empty)
+    ///      to any waiting parent and marks `Finished`.
+    ///    - `Err(trap)`: marks the task `Trapped` and propagates `ChildTaskTrapped` up all
+    ///      waiting ancestor tasks.
+    /// 3. Aborts all remaining `Ready` or `WaitingForReturn` tasks when `max_tick_duration`
+    ///    or `max_ram_using` is exceeded.
     ///
-    /// 1. Ready 상태인 태스크를 순차적으로 `run_until_yield_with_budget`로 실행한다.
-    /// 2. 결과에 따라 상태를 전이한다.
-    ///    - `Finished`         → 태스크의 `output_slots`를 부모에게 전달하고 Ready로 복귀시킨다.
-    ///    - `Call { .. }`      → 피호출 함수를 찾아 입력 순서를 유지한 채 자식 태스크를 생성하고
-    ///                           현재 태스크를 WaitingForReturn으로 표시한다.
-    ///    - `Return { .. }`    → 부모 태스크에 반환값을 주입하고 Ready로 복귀시킨다.
-    ///    - Trap               → 해당 태스크와 대기 중인 부모 태스크 체인을 모두 Trapped로 전이한다.
-    /// 3. 시간 또는 메모리 예산을 초과하면 남은 활성 태스크를 종료(Trapped) 처리한다.
-    pub fn tick(&mut self, option: SchedulerOption) -> Vec<(RuntimeTaskIdentifier, RuntimeTaskTrap)> {
+    /// Returns every `(task_id, trap)` recorded during this tick.
+    pub fn tick(
+        &mut self,
+        option: SchedulerOption,
+    ) -> Vec<(RuntimeTaskIdentifier, RuntimeTaskTrap)> {
         let deadline = Instant::now().checked_add(option.max_tick_duration);
         let ram_limit_bytes: u64 = option.max_ram_using.saturating_mul(1024 * 1024);
 
@@ -193,13 +227,11 @@ impl Scheduler {
                 continue;
             }
 
-            // ── 시간 제한 확인 ────────────────────────────────────────────────
             if deadline.is_some_and(|dl| Instant::now() >= dl) {
                 self.abort_remaining_tasks(TrapReason::TimeBudgetExceeded, &mut traps);
                 break;
             }
 
-            // ── 메모리 제한 확인 ──────────────────────────────────────────────
             if ram_limit_bytes < u64::MAX {
                 let estimated = self.estimate_ram_usage();
                 if estimated > ram_limit_bytes {
@@ -214,7 +246,6 @@ impl Scheduler {
                 }
             }
 
-            // ── 태스크 실행 ───────────────────────────────────────────────────
             let Some(task) = self.tasks.get_mut(&task_id) else {
                 continue;
             };
@@ -223,7 +254,6 @@ impl Scheduler {
                 task.run_until_yield_with_budget(option.max_instructions_per_run, deadline);
 
             match yield_result {
-                // ── 정상 완료 ─────────────────────────────────────────────────
                 Ok(RuntimeTaskYield::Finished) => {
                     let outputs = self
                         .tasks
@@ -234,63 +264,60 @@ impl Scheduler {
                     self.resume_parent_if_waiting(task_id, outputs, &mut ready_queue, &mut traps);
                 }
 
-                // ── 사용자 함수 호출 yield ────────────────────────────────────
                 Ok(RuntimeTaskYield::Call {
                     function_identifier,
                     inputs,
                     destination_slots,
-                }) => {
-                    match self.find_function(function_identifier) {
-                        Some((metadata, instructions)) => {
-                            let slot_count = metadata.slot_types.len();
-                            let child_id = self.alloc_task_id();
+                }) => match self.find_function(function_identifier) {
+                    Some((metadata, instructions)) => {
+                        let slot_count = metadata.slot_types.len();
+                        let child_id = self.alloc_task_id();
 
-                            let mut child = RuntimeTask::new(
-                                self.log_sender.clone(),
-                                child_id,
-                                instructions,
-                                self.global_memory.clone(),
-                                self.modification_namespace_list.clone(),
-                                slot_count,
-                            );
+                        let mut child = RuntimeTask::new(
+                            self.log_sender.clone(),
+                            child_id,
+                            instructions,
+                            self.global_memory.clone(),
+                            self.modification_namespace_list.clone(),
+                            slot_count,
+                        );
 
-                            child.input_slots = inputs.clone();
-                            for (i, v) in inputs.into_iter().enumerate() {
-                                if i < child.slots.len() {
-                                    child.slots[i] = v;
-                                }
+                        child.input_slots = inputs.clone();
+                        for (i, v) in inputs.into_iter().enumerate() {
+                            if i < child.slots.len() {
+                                child.slots[i] = v;
                             }
+                        }
 
-                            self.tasks.insert(child_id, child);
-                            self.states.insert(child_id, TaskState::Ready);
-                            self.states.insert(
-                                task_id,
-                                TaskState::WaitingForReturn {
-                                    callee_id: child_id,
-                                    destination_slots,
-                                },
-                            );
-                            ready_queue.push_back(child_id);
-                        }
-                        None => {
-                            let trap = RuntimeTaskTrap {
-                                trapped_position: self
-                                    .tasks
-                                    .get(&task_id)
-                                    .map(|t| t.instruction_pointer)
-                                    .unwrap_or(0),
-                                reason: TrapReason::VerifierBug(format!(
-                                    "DefinedCall: function {function_identifier} not found"
-                                )),
-                            };
-                            traps.push((task_id, trap.clone()));
-                            self.states.insert(task_id, TaskState::Trapped(trap.clone()));
-                            self.fail_parent_if_waiting(task_id, trap, &mut traps);
-                        }
+                        self.tasks.insert(child_id, child);
+                        self.states.insert(child_id, TaskState::Ready);
+                        self.states.insert(
+                            task_id,
+                            TaskState::WaitingForReturn {
+                                callee_id: child_id,
+                                destination_slots,
+                            },
+                        );
+                        ready_queue.push_back(child_id);
                     }
-                }
+                    None => {
+                        let trap = RuntimeTaskTrap {
+                            trapped_position: self
+                                .tasks
+                                .get(&task_id)
+                                .map(|t| t.instruction_pointer)
+                                .unwrap_or(0),
+                            reason: TrapReason::VerifierBug(format!(
+                                "DefinedCall: function {function_identifier} not found"
+                            )),
+                        };
+                        traps.push((task_id, trap.clone()));
+                        self.states
+                            .insert(task_id, TaskState::Trapped(trap.clone()));
+                        self.fail_parent_if_waiting(task_id, trap, &mut traps);
+                    }
+                },
 
-                // ── ReturnDefinedCall yield ───────────────────────────────────
                 Ok(RuntimeTaskYield::Return {
                     function_identifier: _,
                     outputs,
@@ -312,10 +339,10 @@ impl Scheduler {
                     );
                 }
 
-                // ── Trap ──────────────────────────────────────────────────────
                 Err(trap) => {
                     traps.push((task_id, trap.clone()));
-                    self.states.insert(task_id, TaskState::Trapped(trap.clone()));
+                    self.states
+                        .insert(task_id, TaskState::Trapped(trap.clone()));
                     self.fail_parent_if_waiting(task_id, trap, &mut traps);
                 }
             }
@@ -324,33 +351,34 @@ impl Scheduler {
         traps
     }
 
-    // -----------------------------------------------------------------------
-    // 질의 및 정리
-    // -----------------------------------------------------------------------
-
-    /// 모든 태스크가 종료(Finished 또는 Trapped) 상태인지 확인한다.
+    /// Returns `true` when every registered task is either `Finished` or `Trapped`.
     pub fn is_idle(&self) -> bool {
         self.states
             .values()
             .all(|s| matches!(s, TaskState::Finished | TaskState::Trapped(_)))
     }
 
-    /// 특정 태스크의 슬롯 값을 읽는다.
+    /// Returns an immutable slice of `task_id`'s local slots, if the task exists.
     pub fn read_slots(&self, task_id: RuntimeTaskIdentifier) -> Option<&[Arc<RuntimeValue>]> {
         self.tasks.get(&task_id).map(|t| t.slots.as_slice())
     }
 
-    /// 특정 태스크의 `output_slots` 값을 읽는다.
-    pub fn read_output_slots(&self, task_id: RuntimeTaskIdentifier) -> Option<&[Arc<RuntimeValue>]> {
+    /// Returns an immutable slice of `task_id`'s `output_slots`, if the task exists.
+    pub fn read_output_slots(
+        &self,
+        task_id: RuntimeTaskIdentifier,
+    ) -> Option<&[Arc<RuntimeValue>]> {
         self.tasks.get(&task_id).map(|t| t.output_slots.as_slice())
     }
 
-    /// 누적된 로그 이벤트를 모두 꺼낸다.
+    /// Drains all currently buffered [`RuntimeTaskEvent`] records from the bounded log channel.
     pub fn drain_logs(&self) -> Vec<RuntimeTaskEvent> {
         self._log_receiver.try_iter().collect()
     }
 
-    /// 완료(Finished/Trapped)된 태스크와 상태 기록을 메모리에서 회수한다.
+    /// Removes all `Finished` and `Trapped` tasks and their state entries from the scheduler.
+    ///
+    /// Callers must read any needed `read_slots` or `read_output_slots` before invoking this.
     pub fn clear_completed(&mut self) {
         let completed_ids: Vec<RuntimeTaskIdentifier> = self
             .states
@@ -366,11 +394,7 @@ impl Scheduler {
         }
     }
 
-    // -----------------------------------------------------------------------
-    // 내부 헬퍼
-    // -----------------------------------------------------------------------
-
-    /// function_identifier에 해당하는 함수를 찾아 (메타데이터, 명령 슬라이스) 를 반환한다.
+    /// Looks up the first function entry matching `id` (`sub_function_identifier` is ignored).
     fn find_function(
         &self,
         id: FunctionIdentifier,
@@ -381,14 +405,16 @@ impl Scheduler {
             .map(|(metadata, instrs)| (metadata, instrs.clone()))
     }
 
-    /// 새 태스크 식별자를 발급한다.
     fn alloc_task_id(&mut self) -> RuntimeTaskIdentifier {
         let id = self.next_task_id;
         self.next_task_id += 1;
         id
     }
 
-    fn find_waiting_parent(&self, child_id: RuntimeTaskIdentifier) -> Option<RuntimeTaskIdentifier> {
+    fn find_waiting_parent(
+        &self,
+        child_id: RuntimeTaskIdentifier,
+    ) -> Option<RuntimeTaskIdentifier> {
         self.states.iter().find_map(|(id, state)| {
             if let TaskState::WaitingForReturn { callee_id, .. } = state {
                 if *callee_id == child_id {
@@ -399,8 +425,8 @@ impl Scheduler {
         })
     }
 
-    /// 완료된 `child_id` 태스크를 기다리는 부모 태스크를 찾아 반환값을 주입하고
-    /// Ready 상태로 전이한다.
+    /// Delivers `outputs` into the waiting parent's `destination_slots` and marks it `Ready`,
+    /// or traps and propagates failure upward if `resume_call` fails.
     fn resume_parent_if_waiting(
         &mut self,
         child_id: RuntimeTaskIdentifier,
@@ -412,14 +438,14 @@ impl Scheduler {
             return;
         };
 
-        let destination_slots =
-            if let Some(TaskState::WaitingForReturn { destination_slots, .. }) =
-                self.states.get(&parent_id)
-            {
-                destination_slots.clone()
-            } else {
-                return;
-            };
+        let destination_slots = if let Some(TaskState::WaitingForReturn {
+            destination_slots, ..
+        }) = self.states.get(&parent_id)
+        {
+            destination_slots.clone()
+        } else {
+            return;
+        };
 
         let pairs: Vec<(Slot, Arc<RuntimeValue>)> =
             destination_slots.into_iter().zip(outputs).collect();
@@ -427,7 +453,8 @@ impl Scheduler {
         if let Some(parent_task) = self.tasks.get_mut(&parent_id) {
             if let Err(trap) = parent_task.resume_call(pairs) {
                 traps.push((parent_id, trap.clone()));
-                self.states.insert(parent_id, TaskState::Trapped(trap.clone()));
+                self.states
+                    .insert(parent_id, TaskState::Trapped(trap.clone()));
                 self.fail_parent_if_waiting(parent_id, trap, traps);
                 return;
             }
@@ -437,7 +464,8 @@ impl Scheduler {
         ready_queue.push_back(parent_id);
     }
 
-    /// 자식 태스크가 Trap으로 종료되었을 때, 이를 기다리는 모든 조상 태스크를 연쇄적으로 Trapped 전이한다.
+    /// Transitions all waiting ancestor tasks of a trapped `child_id` into `Trapped`
+    /// with `TrapReason::ChildTaskTrapped`.
     fn fail_parent_if_waiting(
         &mut self,
         mut child_id: RuntimeTaskIdentifier,
@@ -458,7 +486,8 @@ impl Scheduler {
                 },
             };
             traps.push((parent_id, parent_trap.clone()));
-            self.states.insert(parent_id, TaskState::Trapped(parent_trap.clone()));
+            self.states
+                .insert(parent_id, TaskState::Trapped(parent_trap.clone()));
             child_id = parent_id;
             cause = parent_trap;
         }
@@ -473,12 +502,17 @@ impl Scheduler {
             .states
             .iter()
             .filter_map(|(id, state)| {
-                matches!(state, TaskState::Ready | TaskState::WaitingForReturn { .. }).then_some(*id)
+                matches!(state, TaskState::Ready | TaskState::WaitingForReturn { .. })
+                    .then_some(*id)
             })
             .collect();
 
         for id in active_ids {
-            let ip = self.tasks.get(&id).map(|t| t.instruction_pointer).unwrap_or(0);
+            let ip = self
+                .tasks
+                .get(&id)
+                .map(|t| t.instruction_pointer)
+                .unwrap_or(0);
             let trap = RuntimeTaskTrap {
                 trapped_position: ip,
                 reason: reason.clone(),
@@ -488,14 +522,20 @@ impl Scheduler {
         }
     }
 
-    /// 활성 태스크 슬롯 및 힙 값(`String`, `PersistentVector`, `global_memory`)의 바이트 단위 RAM 사용 근사치를 반환한다.
+    /// Estimates total heap/slot memory usage in bytes across active tasks and
+    /// `global_memory` (`String`, `PersistentVector`, and wrapper overheads).
+    ///
+    /// # Constraints
+    /// - Heuristic estimate rather than exact allocator RSS; shared `Arc` values
+    ///   referenced by multiple slots are counted per slot reference.
     fn estimate_ram_usage(&self) -> u64 {
         const BYTES_PER_SLOT: u64 = 64;
         let task_bytes: u64 = self
             .tasks
             .values()
             .map(|t| {
-                let slot_overhead = (t.slots.len() + t.input_slots.len() + t.output_slots.len()) as u64
+                let slot_overhead = (t.slots.len() + t.input_slots.len() + t.output_slots.len())
+                    as u64
                     * BYTES_PER_SLOT;
                 let value_bytes: u64 = t
                     .slots

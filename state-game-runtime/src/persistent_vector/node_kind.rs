@@ -49,7 +49,7 @@ impl<T: ?Sized, const COUNT: usize> NodeArray<T, COUNT> {
             return None;
         }
 
-        Some(unsafe { &*self.first_unchecked() })
+        Some(unsafe { self.first_unchecked() })
     }
 
     /// Returns a mutable reference to the first initialized element.
@@ -96,7 +96,7 @@ impl<T: ?Sized, const COUNT: usize> NodeArray<T, COUNT> {
             return None;
         }
 
-        Some(unsafe { &*self.last_unchecked() })
+        Some(unsafe { self.last_unchecked() })
     }
 
     /// Returns a mutable reference to the last initialized element.

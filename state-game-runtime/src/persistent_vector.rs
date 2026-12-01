@@ -76,6 +76,12 @@ enum Node<T: ?Sized, const COUNT: usize> {
     Leaf(LeafNode<T, COUNT>),
 }
 
+impl<T: ?Sized, const CAPACITY: usize> Default for InnerPersistentVector<T, CAPACITY> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<T: ?Sized, const CAPACITY: usize> InnerPersistentVector<T, CAPACITY> {
     #[inline(always)]
     pub fn new() -> Self {
@@ -424,18 +430,18 @@ impl<T: ?Sized, const CAPACITY: usize> InnerPersistentVector<T, CAPACITY> {
 impl<T: Sized, const CAPACITY: usize> InnerPersistentVector<T, CAPACITY> {
     pub fn set(&self, index: usize, value: T) -> Result<Self, String> {
         match self.root {
-            None if index == 0 => {
-                let mut persistent_vector = Self::new();
-                persistent_vector.root = Some(Node::singleton(0, Arc::new(value)));
-                persistent_vector.size = 1;
-                Ok(persistent_vector)
-            }
             Some(ref root) if index < self.size => {
-                let mut persistent_vector = self.clone();
-                persistent_vector.root = root.set(index, Arc::new(value));
-                Ok(persistent_vector)
+                let new_root = root
+                    .set(index, Arc::new(value))
+                    .ok_or_else(|| "set failed: index out of bounds in tree".to_string())?;
+
+                Ok(Self {
+                    root: Some(new_root),
+                    size: self.size,
+                    height: self.height,
+                })
             }
-            _ => Err("invalid index. check to index".to_string()),
+            _ => Err("invalid index: index out of bounds".to_string()),
         }
     }
 
@@ -531,7 +537,7 @@ impl<T: ?Sized, const COUNT: usize> Node<T, COUNT> {
     }
 
     fn validate_node(&self) -> Result<(), String> {
-        Self::validate(&self)
+        Self::validate(self)
     }
 
     fn singleton(level: usize, value: Arc<T>) -> Arc<Self> {
@@ -812,7 +818,7 @@ impl<T: ?Sized, const COUNT: usize> Node<T, COUNT> {
             }
             Self::Branch(children) => {
                 let last_child_idx = self.length() - 1;
-                let last_child = self.branch().children.get(last_child_idx).clone().unwrap();
+                let last_child = self.branch().children.get(last_child_idx).unwrap().clone();
                 let result = last_child.try_push(value.clone());
 
                 match result {
@@ -930,7 +936,7 @@ impl<T: ?Sized, const COUNT: usize> Node<T, COUNT> {
     }
 }
 
-impl<'a, T: ?Sized, const CAPACITY: usize> IntoIterator for &'a InnerPersistentVector<T, CAPACITY> {
+impl<T: ?Sized, const CAPACITY: usize> IntoIterator for &InnerPersistentVector<T, CAPACITY> {
     type Item = Arc<T>;
     type IntoIter = Iter<T, CAPACITY>;
 
@@ -939,7 +945,7 @@ impl<'a, T: ?Sized, const CAPACITY: usize> IntoIterator for &'a InnerPersistentV
     }
 }
 
-impl<'a, T: ?Sized, const CAPACITY: usize> IntoIterator for InnerPersistentVector<T, CAPACITY> {
+impl<T: ?Sized, const CAPACITY: usize> IntoIterator for InnerPersistentVector<T, CAPACITY> {
     type Item = Arc<T>;
     type IntoIter = Iter<T, CAPACITY>;
 

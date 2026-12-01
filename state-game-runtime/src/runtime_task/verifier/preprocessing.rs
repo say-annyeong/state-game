@@ -1,32 +1,42 @@
+//! Legacy expression-to-concrete type inference and instruction lowering pass.
+//!
+//! # Intent
+//! Resolves slot types and concrete generic arguments for built-in and defined
+//! calls prior to [`InstructionVerifier`](super::instruction_verifier::InstructionVerifier).
+//!
+//! # Constraints & Exclusions
+//! - Intentionally emits a single `Variant` per function without specializing
+//!   `DefinedFunction` bodies per call site (user-defined functions only forward
+//!   values and cannot inspect generic types directly).
+//! - Unresolved slots, inputs, outputs, or generic arguments silently fall back
+//!   to `PrimitiveType::Unit` (whereas [`TypeInference`](super::type_inference::TypeInference)
+//!   reports `InferenceError`).
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::runtime_task::{
     instruction::{
         ConcreteInstruction, ExpressionInstruction, FunctionIdentifier,
-        Instruction, FUNCTION_REGISTRY, SPECIAL_FUNCTIONS_REGISTRY,
+        Instruction,
     },
     types::{
         ConcreteType, ConcreteTypeInterner, GenericIdentifier,
         GenericTypeInterner, PrimitiveType, TypeExpression,
     },
-    verifier::virtual_machine_instruction_metadata::{
+    verifier::{
+        signature::{resolve_signature, BuiltinFunction},
+        virtual_machine_instruction_metadata::{
         ConcreteFunctionMetadata, ExpressionFunctionMetadata,
+        },
     },
 };
 
-// ---------------------------------------------------------------------------
-// SlotMap: slot index -> ConcreteType
-// ---------------------------------------------------------------------------
-
+/// Mapping from slot index to inferred [`ConcreteType`].
 type SlotMap = HashMap<u64, ConcreteType>;
 
-// ---------------------------------------------------------------------------
-// Helpers: TypeExpression <-> ConcreteType conversion via interners
-// ---------------------------------------------------------------------------
-
-/// Try to convert a TypeExpression to a ConcreteType.
-/// Returns None if the expression contains unresolved generics.
+/// Converts a [`TypeExpression`] to a [`ConcreteType`], returning `None` if any
+/// unresolved [`TypeExpression::Generic`] or dangling interner ID is encountered.
 fn try_concrete(
     expression: &TypeExpression,
     generic_interner: &GenericTypeInterner,
@@ -150,10 +160,36 @@ fn infer_generics(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Variant: one monomorphised copy of an expression function
-// ---------------------------------------------------------------------------
+/// Collects distinct formal [`GenericIdentifier`] parameters occurring in a
+/// function's declared input and output type expressions in traversal order.
+fn generic_ids_for(
+    metadata: &ExpressionFunctionMetadata,
+    interner: &GenericTypeInterner,
+) -> Vec<GenericIdentifier> {
+    fn collect(expression: &TypeExpression, interner: &GenericTypeInterner, found: &mut Vec<GenericIdentifier>) {
+        match expression {
+            TypeExpression::Generic(id) => {
+                if !found.contains(id) { found.push(*id); }
+            }
+            TypeExpression::Vector(id) | TypeExpression::Option(id) => {
+                if let Some(inner) = interner.get(*id) { collect(inner, interner, found); }
+            }
+            TypeExpression::Result { ok, err } => {
+                if let Some(inner) = interner.get(*ok) { collect(inner, interner, found); }
+                if let Some(inner) = interner.get(*err) { collect(inner, interner, found); }
+            }
+            TypeExpression::Primitive(_) => {}
+        }
+    }
+    let mut found = Vec::new();
+    for expression in metadata.input_types.iter().chain(metadata.output_types.iter()) {
+        collect(expression, interner, &mut found);
+    }
+    found
+}
 
+/// Lowered metadata snapshot for one expression function prior to building
+/// `ConcreteFunctionMetadata` and `ConcreteInstruction` outputs.
 #[derive(Clone)]
 struct Variant {
     sub_id: FunctionIdentifier,
@@ -162,10 +198,16 @@ struct Variant {
     output_types: Vec<ConcreteType>,
 }
 
-// ---------------------------------------------------------------------------
-// Preprocessing
-// ---------------------------------------------------------------------------
-
+/// Legacy lowering pass converting [`ExpressionFunctionMetadata`] and
+/// [`ExpressionInstruction`] streams into concrete equivalents.
+///
+/// # Assumptions
+/// - Callers with nested [`TypeExpression`] nodes in metadata or instructions
+///   supply the matching [`GenericTypeInterner`] via [`Preprocessing::with_interner`].
+///
+/// # Exclusions
+/// - Does not return structured inference errors; unresolved types default to
+///   `PrimitiveType::Unit` for downstream verification.
 pub struct Preprocessing<'a> {
     expression_function_metadata:
         &'a [(ExpressionFunctionMetadata, Arc<[ExpressionInstruction]>)],
@@ -174,12 +216,14 @@ pub struct Preprocessing<'a> {
 }
 
 impl<'a> Preprocessing<'a> {
+    /// Creates a [`Preprocessing`] pass initialized with an empty [`GenericTypeInterner`].
     pub fn new(
         expression_function_metadata: &'a [(ExpressionFunctionMetadata, Arc<[ExpressionInstruction]>)],
     ) -> Self {
         Self::with_interner(expression_function_metadata, GenericTypeInterner::new())
     }
 
+    /// Creates a [`Preprocessing`] pass seeded with the caller's `generic_interner`.
     pub fn with_interner(
         expression_function_metadata: &'a [(ExpressionFunctionMetadata, Arc<[ExpressionInstruction]>)],
         generic_interner: GenericTypeInterner,
@@ -191,8 +235,8 @@ impl<'a> Preprocessing<'a> {
         }
     }
 
-    /// Run type inference and monomorphisation, returning concrete function metadata
-    /// and instructions.
+    /// Runs two-pass type inference and lowers all functions and instructions,
+    /// returning the resulting concrete functions alongside the updated interners.
     pub fn preprocess(
         mut self,
     ) -> (
@@ -208,7 +252,6 @@ impl<'a> Preprocessing<'a> {
             all_variants.push((metadata.function_identifier, variant));
         }
 
-        // Build output
         let mut result: Vec<(ConcreteFunctionMetadata, Arc<[ConcreteInstruction]>)> = Vec::new();
 
         for ((func_id, variants), (metadata, instructions)) in
@@ -247,10 +290,8 @@ impl<'a> Preprocessing<'a> {
         (result, self.generic_interner, self.concrete_interner)
     }
 
-    // -------------------------------------------------------------------------
-    // Infer a single Variant for one expression function
-    // -------------------------------------------------------------------------
-
+    /// Infers a single [`Variant`] for one function body using declared slot/input
+    /// seeds followed by definite and fixed-point generic passes.
     fn infer_variant(
         &mut self,
         metadata: &ExpressionFunctionMetadata,
@@ -262,27 +303,21 @@ impl<'a> Preprocessing<'a> {
 
         let mut slot_map: SlotMap = HashMap::new();
 
-        // Seed from declared slot_types (when non-generic)
         for (i, slot_type) in metadata.slot_types.iter().enumerate() {
             if let Some(concrete_type) = try_concrete(slot_type, &self.generic_interner, &mut self.concrete_interner) {
                 slot_map.insert(i as u64, concrete_type);
             }
         }
 
-        // Seed from declared input types
         for (i, input_type) in metadata.input_types.iter().enumerate() {
             if let Some(concrete_type) = try_concrete(input_type, &self.generic_interner, &mut self.concrete_interner) {
                 slot_map.insert(i as u64, concrete_type);
             }
         }
 
-        // Pass 1: definite (non-generic) evidence
         self.pass_definite(instructions, &mut slot_map);
-
-        // Pass 2: iterative generic inference until fixed point
         self.pass_generic(instructions, &mut slot_map);
 
-        // Resolve input/output types
         let input_types: Vec<ConcreteType> = metadata.input_types.iter().enumerate()
             .map(|(i, _)| {
                 slot_map.get(&(i as u64))
@@ -311,24 +346,19 @@ impl<'a> Preprocessing<'a> {
         vec![Variant { sub_id, slot_map, input_types, output_types }]
     }
 
-    // -------------------------------------------------------------------------
-    // Pass 1: definite evidence
-    // Priority: Bind > non-generic Call/SpecialCall > explicit generic arguments
-    // -------------------------------------------------------------------------
-
+    /// Pass 1: records definite non-generic slot types (`Bind` > concrete signatures
+    /// > explicit generic arguments > `ConditionalJump` boolean conditions).
     fn pass_definite(&mut self, instructions: &[ExpressionInstruction], slot_map: &mut SlotMap) {
-        // 1. Bind — most definite source
         for instr in instructions.iter() {
             if let ExpressionInstruction::Bind { slot, type_name, .. } = instr {
                 slot_map.insert(*slot, ConcreteType::Primitive(*type_name));
             }
         }
 
-        // 2. Call/SpecialCall with fully concrete signatures or explicit generics
         for instr in instructions.iter() {
             match instr {
                 ExpressionInstruction::Call { function_name, generic_arguments, inputs, output } => {
-                    if let Some(signature) = FUNCTION_REGISTRY.build(*function_name as usize, &mut self.generic_interner) {
+                    if let Some(signature) = resolve_signature(BuiltinFunction::Function(*function_name), &mut self.generic_interner) {
                         let parameter_identifiers: Vec<GenericIdentifier> =
                             signature.generics.iter().map(|generic_parameter| generic_parameter.id).collect();
                         if parameter_identifiers.is_empty() {
@@ -342,7 +372,7 @@ impl<'a> Preprocessing<'a> {
                     }
                 }
                 ExpressionInstruction::SpecialCall { function_name, generic_arguments, inputs, output } => {
-                    if let Some(signature) = SPECIAL_FUNCTIONS_REGISTRY.build(*function_name as usize, &mut self.generic_interner) {
+                    if let Some(signature) = resolve_signature(BuiltinFunction::Special(*function_name), &mut self.generic_interner) {
                         let parameter_identifiers: Vec<GenericIdentifier> =
                             signature.generics.iter().map(|generic_parameter| generic_parameter.id).collect();
                         if parameter_identifiers.is_empty() {
@@ -382,7 +412,7 @@ impl<'a> Preprocessing<'a> {
         }
     }
 
-    /// Apply explicit generic_arguments (constraint 3: user wrote fn f<Int>(42)).
+    /// Applies explicit `generic_arguments` (e.g., `fn f<Int>(42)`).
     fn try_apply_explicit(
         &mut self,
         parameter_identifiers: &[GenericIdentifier],
@@ -410,10 +440,8 @@ impl<'a> Preprocessing<'a> {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Pass 2: iterative generic inference until fixed point
-    // -------------------------------------------------------------------------
-
+    /// Pass 2: iteratively propagates generic parameter bindings until `slot_map`
+    /// reaches a fixed point.
     fn pass_generic(&mut self, instructions: &[ExpressionInstruction], slot_map: &mut SlotMap) {
         loop {
             let snapshot = slot_map.clone();
@@ -421,7 +449,7 @@ impl<'a> Preprocessing<'a> {
             for instr in instructions.iter() {
                 match instr {
                     ExpressionInstruction::Call { function_name, generic_arguments, inputs, output } => {
-                        if let Some(signature) = FUNCTION_REGISTRY.build(*function_name as usize, &mut self.generic_interner) {
+                        if let Some(signature) = resolve_signature(BuiltinFunction::Function(*function_name), &mut self.generic_interner) {
                             let parameter_identifiers: Vec<GenericIdentifier> =
                                 signature.generics.iter().map(|generic_parameter| generic_parameter.id).collect();
                             if !parameter_identifiers.is_empty() {
@@ -433,7 +461,7 @@ impl<'a> Preprocessing<'a> {
                         }
                     }
                     ExpressionInstruction::SpecialCall { function_name, generic_arguments, inputs, output } => {
-                        if let Some(signature) = SPECIAL_FUNCTIONS_REGISTRY.build(*function_name as usize, &mut self.generic_interner) {
+                        if let Some(signature) = resolve_signature(BuiltinFunction::Special(*function_name), &mut self.generic_interner) {
                             let parameter_identifiers: Vec<GenericIdentifier> =
                                 signature.generics.iter().map(|generic_parameter| generic_parameter.id).collect();
                             if !parameter_identifiers.is_empty() {
@@ -445,7 +473,7 @@ impl<'a> Preprocessing<'a> {
                         }
                     }
                     ExpressionInstruction::DefinedCall { function_identifier, generic_arguments, inputs, outputs } => {
-                        self.infer_from_defined_call(*function_identifier, inputs, outputs, slot_map);
+                        self.infer_from_defined_call(*function_identifier, generic_arguments, inputs, outputs, slot_map);
                     }
                     _ => {}
                 }
@@ -505,6 +533,7 @@ impl<'a> Preprocessing<'a> {
     fn infer_from_defined_call(
         &mut self,
         function_identifier: FunctionIdentifier,
+        generic_arguments: &[TypeExpression],
         inputs: &[u64],
         outputs: &[u64],
         slot_map: &mut SlotMap,
@@ -515,25 +544,36 @@ impl<'a> Preprocessing<'a> {
 
         let Some((callee_meta, _)) = callee else { return; };
 
-        let callee_inputs: Vec<TypeExpression> = callee_meta.input_types.clone();
-        let callee_outputs: Vec<TypeExpression> = callee_meta.output_types.clone();
+        let callee_inputs = callee_meta.input_types.clone();
+        let callee_outputs = callee_meta.output_types.clone();
+        let generic_ids = generic_ids_for(callee_meta, &self.generic_interner);
+        let mut assignments: Vec<Option<ConcreteType>> = generic_arguments.iter()
+            .map(|ty| try_concrete(ty, &self.generic_interner, &mut self.concrete_interner))
+            .collect();
+        assignments.resize(generic_ids.len(), None);
 
-        for (slot, expression_type) in inputs.iter().zip(callee_inputs.iter()) {
-            if let Some(concrete_type) = try_concrete(expression_type, &self.generic_interner, &mut self.concrete_interner) {
-                slot_map.entry(*slot).or_insert(concrete_type);
+        for (slot, formal) in inputs.iter().zip(&callee_inputs) {
+            if let Some(actual) = slot_map.get(slot) {
+                infer_generics(formal, actual, &generic_ids, &mut assignments,
+                    &self.generic_interner, &self.concrete_interner);
             }
         }
-        for (slot, expression_type) in outputs.iter().zip(callee_outputs.iter()) {
-            if let Some(concrete_type) = try_concrete(expression_type, &self.generic_interner, &mut self.concrete_interner) {
+        for (slot, formal) in outputs.iter().zip(&callee_outputs) {
+            if let Some(actual) = slot_map.get(slot) {
+                infer_generics(formal, actual, &generic_ids, &mut assignments,
+                    &self.generic_interner, &self.concrete_interner);
+            }
+        }
+        for (slot, formal) in inputs.iter().zip(&callee_inputs).chain(outputs.iter().zip(&callee_outputs)) {
+            if let Some(concrete_type) = substitute(formal, &generic_ids, &assignments,
+                &self.generic_interner, &mut self.concrete_interner) {
                 slot_map.entry(*slot).or_insert(concrete_type);
             }
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Convert ExpressionInstruction -> ConcreteInstruction
-    // -------------------------------------------------------------------------
-
+    /// Lowers a single [`ExpressionInstruction`] to a [`ConcreteInstruction`]
+    /// using the concrete slot assignments recorded in `variant`.
     fn concretize_instruction(
         &mut self,
         instr: &ExpressionInstruction,
@@ -544,7 +584,7 @@ impl<'a> Preprocessing<'a> {
                 Instruction::Bind { slot: *slot, type_name: *type_name, value: value.clone() }
             }
             Instruction::Call { function_name, generic_arguments, inputs, output } => {
-                let signature = FUNCTION_REGISTRY.build(*function_name as usize, &mut self.generic_interner);
+                let signature = resolve_signature(BuiltinFunction::Function(*function_name), &mut self.generic_interner);
                 let concrete_generics = if let Some(signature) = signature {
                     let parameter_identifiers: Vec<GenericIdentifier> = signature.generics.iter().map(|generic_parameter| generic_parameter.id).collect();
                     self.resolve_generic_argument(
@@ -562,7 +602,7 @@ impl<'a> Preprocessing<'a> {
                 }
             }
             Instruction::SpecialCall { function_name, generic_arguments, inputs, output } => {
-                let signature = SPECIAL_FUNCTIONS_REGISTRY.build(*function_name as usize, &mut self.generic_interner);
+                let signature = resolve_signature(BuiltinFunction::Special(*function_name), &mut self.generic_interner);
                 let concrete_generics = if let Some(signature) = signature {
                     let parameter_identifiers: Vec<GenericIdentifier> = signature.generics.iter().map(|generic_parameter| generic_parameter.id).collect();
                     self.resolve_generic_argument(
@@ -579,10 +619,13 @@ impl<'a> Preprocessing<'a> {
                     output: *output,
                 }
             }
-            Instruction::DefinedCall { function_identifier, inputs, outputs, .. } => {
+            Instruction::DefinedCall { function_identifier, generic_arguments, inputs, outputs } => {
+                let concrete_generics = self.resolve_defined_generic_arguments(
+                    *function_identifier, generic_arguments, inputs, outputs, &variant.slot_map,
+                );
                 Instruction::DefinedCall {
                     function_identifier: *function_identifier,
-                    generic_arguments: Box::new([]),
+                    generic_arguments: concrete_generics.into_boxed_slice(),
                     inputs: inputs.clone(),
                     outputs: outputs.clone(),
                 }
@@ -604,6 +647,35 @@ impl<'a> Preprocessing<'a> {
                 }
             }
         }
+    }
+
+    fn resolve_defined_generic_arguments(
+        &mut self,
+        function_identifier: FunctionIdentifier,
+        explicit: &[TypeExpression],
+        inputs: &[u64],
+        outputs: &[u64],
+        slot_map: &SlotMap,
+    ) -> Vec<ConcreteType> {
+        let Some((callee, _)) = self.expression_function_metadata.iter()
+            .find(|(metadata, _)| metadata.function_identifier == function_identifier)
+        else { return Vec::new(); };
+        let callee = callee.clone();
+        let generic_ids = generic_ids_for(&callee, &self.generic_interner);
+        let mut assignments: Vec<Option<ConcreteType>> = explicit.iter()
+            .map(|ty| try_concrete(ty, &self.generic_interner, &mut self.concrete_interner))
+            .collect();
+        assignments.resize(generic_ids.len(), None);
+        for (slot, formal) in inputs.iter().zip(&callee.input_types)
+            .chain(outputs.iter().zip(&callee.output_types)) {
+            if let Some(actual) = slot_map.get(slot) {
+                infer_generics(formal, actual, &generic_ids, &mut assignments,
+                    &self.generic_interner, &self.concrete_interner);
+            }
+        }
+        assignments.into_iter()
+            .map(|ty| ty.unwrap_or(ConcreteType::Primitive(PrimitiveType::Unit)))
+            .collect()
     }
 
     fn resolve_generic_argument(

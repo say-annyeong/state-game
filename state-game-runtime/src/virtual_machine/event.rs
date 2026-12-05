@@ -6,10 +6,10 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use crate::runtime_task::instruction::{FunctionIdentifier, RuntimeTaskIdentifier, Slot};
-use crate::runtime_task::types::RuntimeValue;
+use crate::virtual_machine::instruction::{FunctionIdentifier, RuntimeTaskIdentifier, Slot};
+use crate::virtual_machine::types::RuntimeValue;
 
-/// Event envelope emitted by a [`RuntimeTask`](crate::runtime_task::runtime_task::RuntimeTask)
+/// Event envelope emitted by a [`RuntimeTask`](crate::virtual_machine::runtime_task::RuntimeTask)
 /// over its logger channel.
 ///
 /// # Contract
@@ -115,7 +115,7 @@ pub struct StateChange {
 /// Reserved message type representing an asynchronous cross-task call request.
 ///
 /// # Constraints
-/// - Currently unused by [`Scheduler`](crate::runtime_task::scheduler::Scheduler),
+/// - Currently unused by [`Scheduler`](crate::virtual_machine::scheduler::Scheduler),
 ///   which coordinates calls synchronously via [`RuntimeTaskYield`].
 pub struct RuntimeTaskCallEvent {
     pub self_identifier: FunctionIdentifier,

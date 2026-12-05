@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use crate::runtime_task::{
+use crate::virtual_machine::{
     instruction::{
         ConcreteInstruction, FunctionIdentifier, FunctionSignature, Instruction, Literal, Slot,
     },
@@ -173,7 +173,7 @@ impl ContractVerifier {
                 } => {
                     if !literal_matches_type(value, type_name) {
                         errors.push(VerifyError::InvalidLiteral {
-                            instruction_pointer: instruction_pointer,
+                            instruction_pointer,
                             slot: *slot,
                         });
                     }
@@ -228,7 +228,7 @@ impl ContractVerifier {
                             &temporary_interner,
                         ) {
                             errors.push(VerifyError::SignatureTypeMismatch {
-                                instruction_pointer: instruction_pointer,
+                                instruction_pointer,
                                 slot: *output,
                                 expected: signature.output.clone(),
                                 found: output_type.clone(),
@@ -288,7 +288,7 @@ impl ContractVerifier {
                             &temporary_interner,
                         ) {
                             errors.push(VerifyError::SignatureTypeMismatch {
-                                instruction_pointer: instruction_pointer,
+                                instruction_pointer,
                                 slot: *output,
                                 expected: signature.output.clone(),
                                 found: output_type.clone(),
@@ -313,13 +313,13 @@ impl ContractVerifier {
                     outputs,
                 } => match self.find_function(*function_identifier) {
                     None => errors.push(VerifyError::CanNotFoundDefinedFunction {
-                        instruction_pointer: instruction_pointer,
+                        instruction_pointer,
                         function_identifier: *function_identifier,
                     }),
                     Some((callee, _)) => {
                         if inputs.len() != callee.input_types.len() {
                             errors.push(VerifyError::DefinedFunctionArgumentCountMismatch {
-                                instruction_pointer: instruction_pointer,
+                                instruction_pointer,
                                 expected: callee.input_types.len(),
                                 found: inputs.len(),
                             });
@@ -337,7 +337,7 @@ impl ContractVerifier {
                         }
                         if outputs.len() != callee.output_types.len() {
                             errors.push(VerifyError::DefinedFunctionReturnCountMismatch {
-                                instruction_pointer: instruction_pointer,
+                                instruction_pointer,
                                 expected: callee.output_types.len(),
                                 found: outputs.len(),
                             });
@@ -358,7 +358,7 @@ impl ContractVerifier {
                 Instruction::Jump { target_position } => {
                     if *target_position >= instructions.len() {
                         errors.push(VerifyError::JumpOutOfBounds {
-                            instruction_pointer: instruction_pointer,
+                            instruction_pointer,
                             target: *target_position,
                         });
                     }
@@ -379,7 +379,7 @@ impl ContractVerifier {
                     for target in [true_target_position, false_target_position] {
                         if *target >= instructions.len() {
                             errors.push(VerifyError::JumpOutOfBounds {
-                                instruction_pointer: instruction_pointer,
+                                instruction_pointer,
                                 target: *target,
                             });
                         }
@@ -398,13 +398,13 @@ impl ContractVerifier {
                     }
                     match self.find_function(*function_identifier) {
                         None => errors.push(VerifyError::CanNotFoundDefinedFunction {
-                            instruction_pointer: instruction_pointer,
+                            instruction_pointer,
                             function_identifier: *function_identifier,
                         }),
                         Some((callee, _)) => {
                             if outputs.len() != callee.output_types.len() {
                                 errors.push(VerifyError::DefinedFunctionReturnCountMismatch {
-                                    instruction_pointer: instruction_pointer,
+                                    instruction_pointer,
                                     expected: callee.output_types.len(),
                                     found: outputs.len(),
                                 });
@@ -446,28 +446,28 @@ impl ContractVerifier {
     ) {
         if expected != found {
             errors.push(VerifyError::GenericArgumentCountMismatch {
-                instruction_pointer: instruction_pointer,
+                instruction_pointer,
                 expected,
                 found,
             });
         }
     }
 
-    fn verify_inputs(
-        &self,
-        metadata: &ConcreteFunctionMetadata,
-        initialized: &[bool],
-        instruction_pointer: usize,
-        inputs: &[Slot],
-        expected: &[TypeExpression],
-        generics: &[crate::runtime_task::types::GenericParameter],
-        arguments: &[ConcreteType],
-        generic_interner: &GenericTypeInterner,
-        errors: &mut Vec<VerifyError>,
+        fn verify_inputs(
+            &self,
+            metadata: &ConcreteFunctionMetadata,
+            initialized: &[bool],
+            instruction_pointer: usize,
+            inputs: &[Slot],
+            expected: &[TypeExpression],
+            generics: &[crate::virtual_machine::types::GenericParameter],
+            arguments: &[ConcreteType],
+            generic_interner: &GenericTypeInterner,
+            errors: &mut Vec<VerifyError>,
     ) {
         if inputs.len() != expected.len() {
             errors.push(VerifyError::ArgumentCountMismatch {
-                instruction_pointer: instruction_pointer,
+                instruction_pointer,
                 expected: expected.len(),
                 found: inputs.len(),
             });
@@ -480,7 +480,7 @@ impl ContractVerifier {
             };
             if !initialized.get(*slot as usize).copied().unwrap_or(false) {
                 errors.push(VerifyError::UnboundSlot {
-                    instruction_pointer: instruction_pointer,
+                    instruction_pointer,
                     slot: *slot,
                 });
             } else if !self.type_compatible(
@@ -491,7 +491,7 @@ impl ContractVerifier {
                 generic_interner,
             ) {
                 errors.push(VerifyError::SignatureTypeMismatch {
-                    instruction_pointer: instruction_pointer,
+                    instruction_pointer,
                     slot: *slot,
                     expected: expected_type.clone(),
                     found: found.clone(),
@@ -515,12 +515,12 @@ impl ContractVerifier {
         };
         if !initialized.get(slot as usize).copied().unwrap_or(false) {
             errors.push(VerifyError::UnboundSlot {
-                instruction_pointer: instruction_pointer,
+                instruction_pointer,
                 slot,
             });
         } else if found != expected {
             errors.push(VerifyError::TypeMismatch {
-                instruction_pointer: instruction_pointer,
+                instruction_pointer,
                 slot,
                 expected: expected.clone(),
                 found: found.clone(),
@@ -543,7 +543,7 @@ impl ContractVerifier {
         };
         if expected != attempted {
             errors.push(VerifyError::TypeMismatch {
-                instruction_pointer: instruction_pointer,
+                instruction_pointer,
                 slot,
                 expected: expected.clone(),
                 found: attempted.clone(),
@@ -562,7 +562,7 @@ impl ContractVerifier {
         errors: &mut Vec<VerifyError>,
     ) {
         errors.push(VerifyError::SlotOutOfBounds {
-            instruction_pointer: instruction_pointer,
+            instruction_pointer,
             slot,
             slot_count: metadata.slot_types.len(),
         });
@@ -576,7 +576,7 @@ impl ContractVerifier {
         &self,
         found: &ConcreteType,
         expected: &TypeExpression,
-        generics: &[crate::runtime_task::types::GenericParameter],
+        generics: &[crate::virtual_machine::types::GenericParameter],
         arguments: &[ConcreteType],
         generic_interner: &GenericTypeInterner,
     ) -> bool {

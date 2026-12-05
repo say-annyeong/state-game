@@ -2,7 +2,7 @@
 //!
 //! # Intent
 //! Executes verified [`ConcreteInstruction`] streams against a pre-sized slot array,
-//! yielding to the [`Scheduler`](crate::runtime_task::scheduler::Scheduler) on
+//! yielding to the [`Scheduler`](crate::virtual_machine::scheduler::Scheduler) on
 //! user-defined calls or returns and trapping cleanly on runtime failures.
 
 use crossbeam_channel::{Receiver, Sender};
@@ -13,7 +13,7 @@ use state_game_core::{Identifier, Namespace};
 
 use crate::{
     persistent_vector::InnerPersistentVector,
-    runtime_task::{
+    virtual_machine::{
         event::{
             RuntimeTaskEvent, RuntimeTaskEventKind, RuntimeTaskLog, RuntimeTaskLogLevel,
             RuntimeTaskTrap, RuntimeTaskYield, StateChange, TrapReason,
@@ -125,7 +125,9 @@ impl RuntimeTask {
             virtual_machine_identifier,
             instruction_pointer,
             instructions,
-            slots: vec![Arc::new(RuntimeValue::Uninitialized); slots_size],
+            slots: std::iter::repeat_with(|| Arc::new(RuntimeValue::Uninitialized))
+                .take(slots_size)
+                .collect(),
             global_memory,
             modification_namespace_list,
             input_slots: Vec::new(),
@@ -138,7 +140,7 @@ impl RuntimeTask {
     ///
     /// # Constraints
     /// - Populates both `input_slots` and `slots[0..N]` positionally.
-    /// - Unused by [`Scheduler`](crate::runtime_task::scheduler::Scheduler),
+    /// - Unused by [`Scheduler`](crate::virtual_machine::scheduler::Scheduler),
     ///   which constructs child tasks directly via [`RuntimeTask::new`]; kept for
     ///   direct callers.
     pub fn call_function(
@@ -149,7 +151,9 @@ impl RuntimeTask {
         input_slots: Vec<Arc<RuntimeValue>>,
         slots_size: usize,
     ) -> Self {
-        let mut slots = vec![Arc::new(RuntimeValue::Uninitialized); slots_size];
+        let mut slots = std::iter::repeat_with(|| Arc::new(RuntimeValue::Uninitialized))
+            .take(slots_size)
+            .collect::<Vec<_>>();
         for (i, value) in input_slots.iter().enumerate() {
             if i < slots.len() {
                 slots[i] = value.clone();
@@ -262,8 +266,8 @@ impl RuntimeTask {
         let mut executed_steps: u64 = 0;
 
         while self.instruction_pointer < self.instructions.len() {
-            if let Some(limit) = maximum_steps {
-                if executed_steps >= limit {
+            if let Some(limit) = maximum_steps
+                && executed_steps >= limit {
                     let trap = self.trap(TrapReason::InstructionBudgetExceeded {
                         executed: executed_steps,
                         limit,
@@ -272,16 +276,14 @@ impl RuntimeTask {
                     self.event_emit(RuntimeTaskEventKind::ExecutionFinished);
                     return Err(trap);
                 }
-            }
 
-            if let Some(dl) = deadline {
-                if Instant::now() >= dl {
+            if let Some(dl) = deadline
+                && Instant::now() >= dl {
                     let trap = self.trap(TrapReason::TimeBudgetExceeded);
                     self.event_emit(RuntimeTaskEventKind::Trap(trap.clone()));
                     self.event_emit(RuntimeTaskEventKind::ExecutionFinished);
                     return Err(trap);
                 }
-            }
 
             executed_steps += 1;
             let instruction = self.instructions[self.instruction_pointer].clone();
@@ -764,7 +766,7 @@ impl RuntimeTask {
                     .ok_or_else(|| {
                         self.trap(TrapReason::StringIndexOutOfBounds {
                             index: *index,
-                            length: length,
+                            length,
                         })
                     })?;
                 Ok(Arc::new(RuntimeValue::Character(
@@ -787,13 +789,13 @@ impl RuntimeTask {
                     .ok_or_else(|| {
                         self.trap(TrapReason::IndexOutOfBounds {
                             index: *index,
-                            length: length,
+                            length,
                         })
                     })?;
                 vector_value.get(vector_index).ok_or_else(|| {
                     self.trap(TrapReason::IndexOutOfBounds {
                         index: *index,
-                        length: length,
+                        length,
                     })
                 })
             }

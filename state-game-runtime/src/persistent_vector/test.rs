@@ -284,8 +284,8 @@ mod stress_tests {
 
             assert_eq!(persistent_vector.len(), vector.len());
 
-            for i in 0..vector.len() {
-                assert_eq!(*persistent_vector.get(i).unwrap(), vector[i]);
+            for (i, value) in vector.iter().enumerate() {
+                assert_eq!(*persistent_vector.get(i).unwrap(), *value);
             }
         }
     }

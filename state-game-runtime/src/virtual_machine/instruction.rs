@@ -12,7 +12,7 @@
 
 use crate::{
     define_function_registry,
-    runtime_task::types::{
+    virtual_machine::types::{
         ConcreteType, GenericIdentifier, GenericKind, GenericParameter, GenericTypeInterner,
         PrimitiveType, TypeExpression,
     },
@@ -32,7 +32,7 @@ pub type ExpressionInstruction = Instruction<TypeExpression>;
 
 /// Sealed marker trait restricting [`Instruction`] type arguments to
 /// [`TypeExpression`] or [`ConcreteType`].
-pub(crate) trait InstructionTypeMaker {}
+pub(super) trait InstructionTypeMaker {}
 
 /// Low-level VM instruction executed by `RuntimeTask` and checked by the verifier.
 ///
@@ -46,6 +46,7 @@ pub(crate) trait InstructionTypeMaker {}
 /// # Assumptions
 /// - All slot indices lie within the enclosing function's `slot_types` bounds
 ///   once verified.
+#[allow(private_bounds)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Instruction<Type: InstructionTypeMaker> {
     /// Writes a primitive literal value into `slot`.

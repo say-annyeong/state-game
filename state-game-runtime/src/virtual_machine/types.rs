@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::persistent_vector::PersistentVector;
-use crate::runtime_task::instruction::InstructionTypeMaker;
+use crate::virtual_machine::instruction::InstructionTypeMaker;
 
 /// Primitive scalar types supported directly by VM literals and instructions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

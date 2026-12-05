@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use crate::runtime_task::{
+use crate::virtual_machine::{
     instruction::{ConcreteInstruction, ExpressionInstruction},
     types::{ConcreteTypeInterner, GenericTypeInterner},
     verifier::{

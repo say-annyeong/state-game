@@ -1,6 +1,6 @@
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 
-use std::sync::Arc;
+use std::{hint::black_box, sync::Arc};
 
 use state_game_runtime::persistent_vector::PersistentVector;
 
@@ -51,10 +51,10 @@ fn bench_get(criterion: &mut Criterion) {
 
     group.bench_function("vector_get", |benchmark| {
         benchmark.iter(|| {
-            let mut sum = 0;
+            let mut sum = 0_u64;
 
             for index in 0..100000 {
-                sum += vector[black_box(index)];
+                sum += vector[black_box(index)] as u64;
             }
 
             black_box(sum);
@@ -63,10 +63,10 @@ fn bench_get(criterion: &mut Criterion) {
 
     group.bench_function("persistent_vector_get", |benchmark| {
         benchmark.iter(|| {
-            let mut sum = 0;
+            let mut sum = 0_u64;
 
             for index in 0..100000 {
-                sum += *persistent_vector.get(black_box(index)).unwrap();
+                sum += *persistent_vector.get(black_box(index)).unwrap() as u64;
             }
 
             black_box(sum);
@@ -85,10 +85,10 @@ fn benchmark_iteration(criterion: &mut Criterion) {
 
     criterion.bench_function("persistent_vector_iter", |benchmark| {
         benchmark.iter(|| {
-            let mut sum = 0;
+            let mut sum = 0_u64;
 
             for value in persistent_vector.iter() {
-                sum += *value;
+                sum += *value as u64;
             }
 
             black_box(sum);

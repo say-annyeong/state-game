@@ -419,7 +419,7 @@ mod tests {
                 Instruction::Bind {
                     slot: 0,
                     type_name: PrimitiveType::Float,
-                    value: Literal::Float(3.14),
+                    value: Literal::Float(std::f64::consts::PI),
                 },
                 Instruction::Bind {
                     slot: 1,
@@ -1178,7 +1178,7 @@ mod tests {
                 Instruction::Bind {
                     slot: 2,
                     type_name: PrimitiveType::Float,
-                    value: Literal::Float(2.718),
+                    value: Literal::Float(std::f64::consts::E),
                 },
                 Instruction::Bind {
                     slot: 3,
@@ -1202,7 +1202,7 @@ mod tests {
         );
         assert!(matches!(&*slots[0], RuntimeValue::Unit));
         assert_eq!(*slots[1].integer(), -99);
-        assert_eq!(*slots[2].float(), 2.718);
+        assert_eq!(*slots[2].float(), std::f64::consts::E);
         assert_eq!(slots[3].string().as_ref(), "hi");
         assert_eq!(*slots[4].character(), 'Z');
         assert!(*slots[5].boolean());
@@ -2064,8 +2064,10 @@ mod tests {
         let namespaces: Arc<[Namespace]> = Arc::from(vec![]);
         let mut scheduler = Scheduler::new(functions, Arc::new(DashMap::new()), namespaces);
         scheduler.spawn(1, vec![]).unwrap();
-        let mut scheduler_option = SchedulerOption::default();
-        scheduler_option.maximum_instructions_per_run = Some(10);
+        let scheduler_option = SchedulerOption {
+            maximum_instructions_per_run: Some(10),
+            ..SchedulerOption::default()
+        };
         let traps = scheduler.tick(scheduler_option);
         assert_eq!(traps.len(), 1);
         assert!(matches!(

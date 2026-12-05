@@ -5,7 +5,7 @@
 //! resolve built-in signatures from the exact same `FUNCTION_REGISTRY` and
 //! `SPECIAL_FUNCTIONS_REGISTRY` definitions.
 
-use crate::runtime_task::{
+use crate::virtual_machine::{
     instruction::{
         FUNCTION_REGISTRY, FunctionRegistry, FunctionSignature, Functions,
         SPECIAL_FUNCTIONS_REGISTRY, SpecialFunctions,

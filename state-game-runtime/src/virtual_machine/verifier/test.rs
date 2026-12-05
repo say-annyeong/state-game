@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use crate::runtime_task::{
+use crate::virtual_machine::{
     instruction::{
         ExpressionInstruction, FunctionIdentifier, Functions, Instruction, Literal,
         SpecialFunctions,
@@ -23,7 +23,7 @@ use crate::runtime_task::{
         virtual_machine_instruction_metadata::ExpressionFunctionMetadata,
     },
 };
-
+use crate::virtual_machine::verifier::type_analysis::{AnalysisFailure, AnalyzedProgram};
 // =============================================================================
 // 헬퍼
 // =============================================================================
@@ -77,8 +77,8 @@ fn analyze_single(
     instructions: Vec<ExpressionInstruction>,
     interner: GenericTypeInterner,
 ) -> Result<
-    crate::runtime_task::verifier::type_analysis::AnalyzedProgram,
-    crate::runtime_task::verifier::type_analysis::AnalysisFailure,
+    AnalyzedProgram,
+    AnalysisFailure,
 > {
     let metadata = ExpressionFunctionMetadata {
         function_identifier,
@@ -550,7 +550,7 @@ fn ok_result_functions() {
 /// AnalyzedProgram에 담긴 concrete 슬롯 타입이 추론 결과와 일치한다.
 #[test]
 fn ok_analyzed_program_slot_types_are_concrete() {
-    use crate::runtime_task::types::{ConcreteType, PrimitiveType as PT};
+    use crate::virtual_machine::types::{ConcreteType, PrimitiveType as PT};
 
     let result = analyze_single(
         1,
@@ -639,7 +639,7 @@ fn inference_error_unresolved_slot_type() {
     // slot_types에 Generic을 넣으면 TypeInference가 concrete로 변환 불가 → UnresolvedSlotType.
     // slot_types에 Primitive를 넣으면 그 자체가 힌트가 되어 채워지므로,
     // 반드시 해석 불가한 Generic을 사용해야 한다.
-    let generic_identifier = crate::runtime_task::types::GenericIdentifier(99);
+    let generic_identifier = crate::virtual_machine::types::GenericIdentifier(99);
     let generic_type = TypeExpression::Generic(generic_identifier);
 
     let result = analyze_single(
@@ -680,7 +680,7 @@ fn inference_error_unresolved_input_type() {
     // Generic은 TypeInference가 BuiltIn 시그니처와 매칭해야 해석되는데,
     // 여기서는 아무 명령어도 없으므로 추론이 일어나지 않는다.
     let interner = GenericTypeInterner::new();
-    let generic_identifier = crate::runtime_task::types::GenericIdentifier(99);
+    let generic_identifier = crate::virtual_machine::types::GenericIdentifier(99);
     let generic_type = TypeExpression::Generic(generic_identifier);
 
     let result = analyze_single(
@@ -713,7 +713,7 @@ fn inference_error_unresolved_output_type() {
     // output_types에 선언된 타입이 명령어나 ReturnDefinedCall에서 채워지지 않는다.
     // Generic을 output_types에 넣고 Bind만 있는 경우 추론 불가.
     let interner = GenericTypeInterner::new();
-    let generic_identifier = crate::runtime_task::types::GenericIdentifier(99);
+    let generic_identifier = crate::virtual_machine::types::GenericIdentifier(99);
     let generic_type = TypeExpression::Generic(generic_identifier);
 
     let result = analyze_single(
@@ -750,11 +750,11 @@ fn inference_error_multiple_unresolved_slots() {
     // slot_types에 Generic을 넣어야 미해결 슬롯이 된다.
     // Primitive를 넣으면 TypeInference가 힌트로 사용해 채우므로 오류가 발생하지 않는다.
     let first_generic_type_expression =
-        TypeExpression::Generic(crate::runtime_task::types::GenericIdentifier(0));
+        TypeExpression::Generic(crate::virtual_machine::types::GenericIdentifier(0));
     let second_generic_type_expression =
-        TypeExpression::Generic(crate::runtime_task::types::GenericIdentifier(1));
+        TypeExpression::Generic(crate::virtual_machine::types::GenericIdentifier(1));
     let third_generic_type_expression =
-        TypeExpression::Generic(crate::runtime_task::types::GenericIdentifier(2));
+        TypeExpression::Generic(crate::virtual_machine::types::GenericIdentifier(2));
     let result = analyze_single(
         1,
         vec![

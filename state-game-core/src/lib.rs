@@ -109,6 +109,12 @@ impl State {
     }
 }
 
+impl Default for State {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Root element of a [`State`] snapshot binding a game identity, schema version,
 /// top-level tags, and payload [`Content`].
 ///
@@ -144,6 +150,12 @@ impl StateRoot {
     }
 }
 
+impl Default for StateRoot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Typed value node inside a [`State`] element, carrying separate tag sets for
 /// its type descriptor and its runtime value.
 ///
@@ -170,6 +182,12 @@ impl Content {
             type_namespace: Namespace(Arc::from("")),
             value: CustomType::null(),
         }
+    }
+}
+
+impl Default for Content {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

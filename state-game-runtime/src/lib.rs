@@ -1,3 +1,6 @@
+#![allow(clippy::result_large_err)]
+#![allow(clippy::type_complexity)]
+#![allow(clippy::too_many_arguments)]
 #![allow(unused)] // TODO: remove once public runtime entry points are wired up.
 #![deny(unused_mut)]
 #![warn(unused_imports)]
@@ -15,4 +18,4 @@
 
 pub mod persistent_vector;
 mod runtime_engine;
-mod runtime_task;
+mod virtual_machine;

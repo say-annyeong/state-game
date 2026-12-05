@@ -19,7 +19,7 @@ use crossbeam_channel::bounded;
 use dashmap::DashMap;
 use state_game_core::{Identifier, Namespace};
 
-use crate::runtime_task::{
+use crate::virtual_machine::{
     event::{RuntimeTaskEvent, RuntimeTaskTrap, RuntimeTaskYield, TrapReason},
     instruction::{ConcreteInstruction, FunctionIdentifier, RuntimeTaskIdentifier, Slot},
     runtime_task::RuntimeTask,
@@ -34,7 +34,6 @@ use crate::runtime_task::{
 ///   currently enforced.
 /// - `maximum_tick_duration` uses checked timestamp arithmetic so `Duration::MAX`
 ///   disables the deadline without overflowing `Instant`.
-#[non_exhaustive]
 pub struct SchedulerOption {
     /// Upper processor usage percentage target (`0..=100`).
     /// Reserved for future OS-level processor measurement; currently unenforced.
@@ -439,11 +438,9 @@ impl Scheduler {
             if let TaskState::WaitingForReturn {
                 callee_identifier, ..
             } = state
-            {
-                if *callee_identifier == child_identifier {
+                && *callee_identifier == child_identifier {
                     return Some(*identifier);
                 }
-            }
             None
         })
     }
@@ -473,15 +470,14 @@ impl Scheduler {
         let pairs: Vec<(Slot, Arc<RuntimeValue>)> =
             destination_slots.into_iter().zip(outputs).collect();
 
-        if let Some(parent_task) = self.tasks.get_mut(&parent_identifier) {
-            if let Err(trap) = parent_task.resume_call(pairs) {
+        if let Some(parent_task) = self.tasks.get_mut(&parent_identifier)
+            && let Err(trap) = parent_task.resume_call(pairs) {
                 traps.push((parent_identifier, trap.clone()));
                 self.states
                     .insert(parent_identifier, TaskState::Trapped(trap.clone()));
                 self.fail_parent_if_waiting(parent_identifier, trap, traps);
                 return;
             }
-        }
 
         self.states.insert(parent_identifier, TaskState::Ready);
         ready_queue.push_back(parent_identifier);

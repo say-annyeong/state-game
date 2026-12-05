@@ -1,7 +1,7 @@
 //! Metadata descriptors pairing VM function bodies with their slot, input, and output types.
 
-use crate::runtime_task::instruction::FunctionIdentifier;
-use crate::runtime_task::types::{ConcreteType, TypeExpression};
+use crate::virtual_machine::instruction::FunctionIdentifier;
+use crate::virtual_machine::types::{ConcreteType, TypeExpression};
 
 /// Compiler-produced function metadata prior to type inference and lowering.
 ///
@@ -17,7 +17,7 @@ pub struct ExpressionFunctionMetadata {
     pub output_types: Vec<TypeExpression>,
 }
 
-/// Lowered function metadata consumed by the verifier and [`Scheduler`](crate::runtime_task::scheduler::Scheduler).
+/// Lowered function metadata consumed by the verifier and [`Scheduler`](crate::virtual_machine::scheduler::Scheduler).
 ///
 /// # Contract
 /// - `slot_types` defines the exact contiguous slot layout (`0..slot_types.len()`)

@@ -1,20 +1,21 @@
-//! Replacement type inference and lowering pass returning structured errors.
+//! Legacy expression-to-concrete type inference and instruction lowering pass.
 //!
 //! # Intent
-//! Performs definite and fixed-point generic slot inference and lowers
-//! [`ExpressionFunctionMetadata`]/[`ExpressionInstruction`] to concrete forms.
+//! Resolves slot types and concrete generic arguments for built-in and defined
+//! calls prior to [`InstructionVerifier`](super::instruction_verifier::InstructionVerifier).
 //!
-//! # Contract & Differences from Legacy `Preprocessing`
-//! - Fails with `Err(Vec<InferenceError>)` whenever any slot, input, or output
-//!   type remains unresolved rather than silently substituting `PrimitiveType::Unit`.
-//! - Emits one `Variant` per function without specializing `DefinedFunction`
-//!   bodies per call site (user-defined functions pass values through without
-//!   inspecting generic types).
+//! # Constraints & Exclusions
+//! - Intentionally emits a single `Variant` per function without specializing
+//!   `DefinedFunction` bodies per call site (user-defined functions only forward
+//!   values and cannot inspect generic types directly).
+//! - Unresolved slots, inputs, outputs, or generic arguments silently fall back
+//!   to `PrimitiveType::Unit` (whereas [`TypeInference`](super::type_inference::TypeInference)
+//!   reports `InferenceError`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::runtime_task::{
+use crate::virtual_machine::{
     instruction::{ConcreteInstruction, ExpressionInstruction, FunctionIdentifier, Instruction},
     types::{
         ConcreteType, ConcreteTypeInterner, GenericIdentifier, GenericTypeInterner, PrimitiveType,
@@ -30,24 +31,6 @@ use crate::runtime_task::{
 
 /// Mapping from slot index to inferred [`ConcreteType`].
 type SlotMap = HashMap<u64, ConcreteType>;
-
-/// Structured inference errors reported when lowering fails to resolve a
-/// concrete type for a slot, input, or output.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum InferenceError {
-    UnresolvedSlotType {
-        function_identifier: FunctionIdentifier,
-        slot: u64,
-    },
-    UnresolvedInputType {
-        function_identifier: FunctionIdentifier,
-        input: usize,
-    },
-    UnresolvedOutputType {
-        function_identifier: FunctionIdentifier,
-        output: usize,
-    },
-}
 
 /// Converts a [`TypeExpression`] to a [`ConcreteType`], returning `None` if any
 /// unresolved [`TypeExpression::Generic`] or dangling interner ID is encountered.
@@ -327,8 +310,8 @@ fn generic_identifiers_for(
     found
 }
 
-/// Lowered metadata snapshot for one expression function prior to emitting
-/// `ConcreteFunctionMetadata` and `ConcreteInstruction` records.
+/// Lowered metadata snapshot for one expression function prior to building
+/// `ConcreteFunctionMetadata` and `ConcreteInstruction` outputs.
 #[derive(Clone)]
 struct Variant {
     sub_function_identifier: FunctionIdentifier,
@@ -337,24 +320,25 @@ struct Variant {
     output_types: Vec<ConcreteType>,
 }
 
-/// Replacement type inference and lowering engine returning [`InferenceError`]
-/// diagnostics when types cannot be resolved to concrete representations.
+/// Legacy lowering pass converting [`ExpressionFunctionMetadata`] and
+/// [`ExpressionInstruction`] streams into concrete equivalents.
 ///
 /// # Assumptions
 /// - Callers with nested [`TypeExpression`] nodes in metadata or instructions
-///   supply the matching [`GenericTypeInterner`] via [`TypeInference::with_interner`].
+///   supply the matching [`GenericTypeInterner`] via [`Preprocessing::with_interner`].
 ///
 /// # Exclusions
-/// - Does not check CFG initialization paths or generic `Constraint` bounds.
-pub struct TypeInference<'a> {
+/// - Does not return structured inference errors; unresolved types default to
+///   `PrimitiveType::Unit` for downstream verification.
+pub struct Preprocessing<'a> {
     expression_function_metadata:
         &'a [(ExpressionFunctionMetadata, Arc<[ExpressionInstruction]>)],
     generic_interner: GenericTypeInterner,
     concrete_interner: ConcreteTypeInterner,
 }
 
-impl<'a> TypeInference<'a> {
-    /// Creates a [`TypeInference`] pass initialized with an empty [`GenericTypeInterner`].
+impl<'a> Preprocessing<'a> {
+    /// Creates a [`Preprocessing`] pass initialized with an empty [`GenericTypeInterner`].
     pub fn new(
         expression_function_metadata: &'a [(
             ExpressionFunctionMetadata,
@@ -364,7 +348,7 @@ impl<'a> TypeInference<'a> {
         Self::with_interner(expression_function_metadata, GenericTypeInterner::new())
     }
 
-    /// Creates a [`TypeInference`] pass seeded with the caller's `generic_interner`.
+    /// Creates a [`Preprocessing`] pass seeded with the caller's `generic_interner`.
     pub fn with_interner(
         expression_function_metadata: &'a [(
             ExpressionFunctionMetadata,
@@ -379,21 +363,15 @@ impl<'a> TypeInference<'a> {
         }
     }
 
-    /// Infers slot types and lowers expression instructions to concrete instructions.
-    ///
-    /// # Contract
-    /// - Validates that every declared slot, input, and output has a resolved
-    ///   concrete type before building lowered outputs.
-    pub fn infer(
+    /// Runs two-pass type inference and lowers all functions and instructions,
+    /// returning the resulting concrete functions alongside the updated interners.
+    pub fn preprocess(
         mut self,
-    ) -> Result<
-        (
-            Vec<(ConcreteFunctionMetadata, Arc<[ConcreteInstruction]>)>,
-            GenericTypeInterner,
-            ConcreteTypeInterner,
-        ),
-        Vec<InferenceError>,
-    > {
+    ) -> (
+        Vec<(ConcreteFunctionMetadata, Arc<[ConcreteInstruction]>)>,
+        GenericTypeInterner,
+        ConcreteTypeInterner,
+    ) {
         let mut all_variants: Vec<(FunctionIdentifier, Vec<Variant>)> = Vec::new();
         let mut next_sub_function_identifier: FunctionIdentifier = 0;
 
@@ -401,66 +379,6 @@ impl<'a> TypeInference<'a> {
             let variant =
                 self.infer_variant(metadata, instructions, &mut next_sub_function_identifier);
             all_variants.push((metadata.function_identifier, variant));
-        }
-
-        let mut inference_errors = Vec::new();
-        for ((_, variants), (metadata, instructions)) in all_variants
-            .iter()
-            .zip(self.expression_function_metadata.iter())
-        {
-            let Some(variant) = variants.first() else {
-                continue;
-            };
-            for (slot, _) in metadata.slot_types.iter().enumerate() {
-                if !variant.slot_map.contains_key(&(slot as u64)) {
-                    inference_errors.push(InferenceError::UnresolvedSlotType {
-                        function_identifier: metadata.function_identifier,
-                        slot: slot as u64,
-                    });
-                }
-            }
-            for (input, _) in metadata.input_types.iter().enumerate() {
-                if !variant.slot_map.contains_key(&(input as u64)) {
-                    inference_errors.push(InferenceError::UnresolvedInputType {
-                        function_identifier: metadata.function_identifier,
-                        input,
-                    });
-                }
-            }
-            for (output, expression) in metadata.output_types.iter().enumerate() {
-                let direct = try_concrete(
-                    expression,
-                    &self.generic_interner,
-                    &mut self.concrete_interner,
-                )
-                .is_some();
-                let returned = instructions
-                    .iter()
-                    .find_map(|instruction| {
-                        if let Instruction::ReturnDefinedCall {
-                            function_identifier,
-                            outputs,
-                        } = instruction
-                        {
-                            if *function_identifier == metadata.function_identifier {
-                                return outputs
-                                    .get(output)
-                                    .and_then(|slot| variant.slot_map.get(slot));
-                            }
-                        }
-                        None
-                    })
-                    .is_some();
-                if !direct && !returned {
-                    inference_errors.push(InferenceError::UnresolvedOutputType {
-                        function_identifier: metadata.function_identifier,
-                        output,
-                    });
-                }
-            }
-        }
-        if !inference_errors.is_empty() {
-            return Err(inference_errors);
         }
 
         let mut result: Vec<(ConcreteFunctionMetadata, Arc<[ConcreteInstruction]>)> = Vec::new();
@@ -475,16 +393,16 @@ impl<'a> TypeInference<'a> {
                         .slot_map
                         .keys()
                         .copied()
-                        .map(|k| k as usize + 1)
+                        .map(|slot_index| slot_index as usize + 1)
                         .max()
                         .unwrap_or(0),
                 );
 
                 let slot_types: Vec<ConcreteType> = (0..maximum_slot as u64)
-                    .map(|i| {
+                    .map(|slot_index| {
                         variant
                             .slot_map
-                            .get(&i)
+                            .get(&slot_index)
                             .cloned()
                             .unwrap_or(ConcreteType::Primitive(PrimitiveType::Unit))
                     })
@@ -508,11 +426,11 @@ impl<'a> TypeInference<'a> {
             }
         }
 
-        Ok((result, self.generic_interner, self.concrete_interner))
+        (result, self.generic_interner, self.concrete_interner)
     }
 
-    /// Infers a single [`Variant`] for one function body using declared seeds
-    /// followed by definite and fixed-point generic passes.
+    /// Infers a single [`Variant`] for one function body using declared slot/input
+    /// seeds followed by definite and fixed-point generic passes.
     fn infer_variant(
         &mut self,
         metadata: &ExpressionFunctionMetadata,
@@ -575,13 +493,11 @@ impl<'a> TypeInference<'a> {
                             function_identifier,
                             outputs,
                         } = instruction
-                        {
-                            if *function_identifier == metadata.function_identifier {
+                            && *function_identifier == metadata.function_identifier {
                                 return outputs
                                     .get(index)
                                     .and_then(|slot| slot_map.get(slot).cloned());
                             }
-                        }
                         None
                     })
                 })
@@ -721,7 +637,7 @@ impl<'a> TypeInference<'a> {
     }
 
     /// Applies explicit `generic_arguments` (e.g., `fn f<Int>(42)`).
-    fn try_apply_explicit(
+        fn try_apply_explicit(
         &mut self,
         parameter_identifiers: &[GenericIdentifier],
         signature_inputs: &[TypeExpression],
@@ -856,7 +772,7 @@ impl<'a> TypeInference<'a> {
     }
 
     /// Infer generic assignments from known slots, then fill remaining slots.
-    fn infer_from_generic_signature(
+        fn infer_from_generic_signature(
         &mut self,
         parameter_identifiers: &[GenericIdentifier],
         signature_inputs: &[TypeExpression],
@@ -908,8 +824,8 @@ impl<'a> TypeInference<'a> {
 
         // Fill remaining unknown slots using inferred assignments
         for (slot, expression_type) in inputs.iter().zip(signature_inputs.iter()) {
-            if !slot_map.contains_key(slot) {
-                if let Some(concrete_type) = substitute(
+            if !slot_map.contains_key(slot)
+                && let Some(concrete_type) = substitute(
                     expression_type,
                     parameter_identifiers,
                     &assignments,
@@ -918,10 +834,9 @@ impl<'a> TypeInference<'a> {
                 ) {
                     slot_map.insert(*slot, concrete_type);
                 }
-            }
         }
-        if !slot_map.contains_key(&output) {
-            if let Some(concrete_type) = substitute(
+        if !slot_map.contains_key(&output)
+            && let Some(concrete_type) = substitute(
                 signature_output,
                 parameter_identifiers,
                 &assignments,
@@ -930,7 +845,6 @@ impl<'a> TypeInference<'a> {
             ) {
                 slot_map.insert(output, concrete_type);
             }
-        }
     }
 
     /// Infer types for a DefinedCall from the callee's declared signature.
@@ -1188,7 +1102,7 @@ impl<'a> TypeInference<'a> {
             .collect()
     }
 
-    fn resolve_generic_argument(
+        fn resolve_generic_argument(
         &mut self,
         parameter_identifiers: &[GenericIdentifier],
         explicit: &[TypeExpression],

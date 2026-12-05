@@ -1,6 +1,5 @@
 mod iter;
 mod node_kind;
-mod test;
 
 use iter::Iter;
 use node_kind::{BranchNode, LeafNode, NodeArray};
@@ -155,33 +154,33 @@ impl<T: ?Sized, const CAPACITY: usize> InnerPersistentVector<T, CAPACITY> {
             PopResult::Update(root) => {
                 result.root = Some(root);
                 result.size = self.size - 1;
-                result.height = result.root.as_ref().map(|x| x.level()).unwrap_or(0);
+                result.height = result.root.as_ref().map(|node| node.level()).unwrap_or(0);
             }
         }
 
         Some(result)
     }
 
-    pub fn truncate(&self, len: usize) -> Self {
-        assert!(len <= self.size);
+    pub fn truncate(&self, length: usize) -> Self {
+        assert!(length <= self.size);
 
-        if len == 0 {
+        if length == 0 {
             return Self::new();
         }
 
-        if len == self.size {
+        if length == self.size {
             return self.clone();
         }
 
         let root = self.root.as_ref().unwrap();
 
-        match root.truncate(len) {
+        match root.truncate(length) {
             TruncateResult::Empty => Self::new(),
 
             TruncateResult::Node(root) => Self {
                 height: root.level(),
                 root: Some(root),
-                size: len,
+                size: length,
             },
         }
     }
@@ -259,8 +258,8 @@ impl<T: ?Sized, const CAPACITY: usize> InnerPersistentVector<T, CAPACITY> {
 
         let mut result = Self::new();
 
-        for (i, value) in self.iter().enumerate() {
-            if i != index {
+        for (item_index, value) in self.iter().enumerate() {
+            if item_index != index {
                 result = result.push(value);
             }
         }
@@ -286,7 +285,7 @@ impl<T: ?Sized, const CAPACITY: usize> InnerPersistentVector<T, CAPACITY> {
     {
         let mut values: Vec<Arc<T>> = self.iter().collect();
 
-        values.sort_by(|a, b| a.as_ref().cmp(b.as_ref()));
+        values.sort_by(|left, right| left.as_ref().cmp(right.as_ref()));
 
         let mut result = Self::new();
 
@@ -303,7 +302,7 @@ impl<T: ?Sized, const CAPACITY: usize> InnerPersistentVector<T, CAPACITY> {
     {
         let mut values: Vec<Arc<T>> = self.iter().collect();
 
-        values.sort_unstable_by(|a, b| a.as_ref().cmp(b.as_ref()));
+        values.sort_unstable_by(|left, right| left.as_ref().cmp(right.as_ref()));
 
         let mut result = Self::new();
 
@@ -348,14 +347,14 @@ impl<T: ?Sized, const CAPACITY: usize> InnerPersistentVector<T, CAPACITY> {
         result
     }
 
-    pub fn sort_by_key<K, F>(&self, mut f: F) -> Self
+    pub fn sort_by_key<K, F>(&self, mut key_function: F) -> Self
     where
         F: FnMut(&T) -> K,
         K: Ord,
     {
         let mut values: Vec<Arc<T>> = self.iter().collect();
 
-        values.sort_by_key(|value| f(value.as_ref()));
+        values.sort_by_key(|value| key_function(value.as_ref()));
 
         let mut result = Self::new();
 
@@ -366,14 +365,14 @@ impl<T: ?Sized, const CAPACITY: usize> InnerPersistentVector<T, CAPACITY> {
         result
     }
 
-    pub fn sort_unstable_by_key<K, F>(&self, mut f: F) -> Self
+    pub fn sort_unstable_by_key<K, F>(&self, mut key_function: F) -> Self
     where
         F: FnMut(&T) -> K,
         K: Ord,
     {
         let mut values: Vec<Arc<T>> = self.iter().collect();
 
-        values.sort_unstable_by_key(|value| f(value.as_ref()));
+        values.sort_unstable_by_key(|value| key_function(value.as_ref()));
 
         let mut result = Self::new();
 
@@ -384,17 +383,17 @@ impl<T: ?Sized, const CAPACITY: usize> InnerPersistentVector<T, CAPACITY> {
         result
     }
 
-    pub fn sort_by_cached_key<K, F>(&self, mut f: F) -> Self
+    pub fn sort_by_cached_key<K, F>(&self, mut key_function: F) -> Self
     where
         F: FnMut(&T) -> K,
         K: Ord,
     {
         let mut values: Vec<(K, Arc<T>)> = self
             .iter()
-            .map(|value| (f(value.as_ref()), value))
+            .map(|value| (key_function(value.as_ref()), value))
             .collect();
 
-        values.sort_by(|a, b| a.0.cmp(&b.0));
+        values.sort_by(|left, right| left.0.cmp(&right.0));
 
         let mut result = Self::new();
 
@@ -415,7 +414,7 @@ impl<T: ?Sized, const CAPACITY: usize> InnerPersistentVector<T, CAPACITY> {
             .map(|value| (f(value.as_ref()), value))
             .collect();
 
-        values.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        values.sort_unstable_by(|left, right| left.0.cmp(&right.0));
 
         let mut result = Self::new();
 
@@ -473,8 +472,8 @@ impl<T: Sized, const CAPACITY: usize> InnerPersistentVector<T, CAPACITY> {
         let mut result = Self::new();
         let value = Arc::new(value);
 
-        for (i, current) in self.iter().enumerate() {
-            if i == index {
+        for (item_index, current) in self.iter().enumerate() {
+            if item_index == index {
                 result = result.push(value.clone());
             }
 
@@ -596,7 +595,7 @@ impl<T: ?Sized, const COUNT: usize> Node<T, COUNT> {
     }
 
     #[inline(always)]
-    fn max_capacity(&self) -> usize {
+    fn maximum_capacity(&self) -> usize {
         COUNT.pow((self.level() + 1) as u32)
     }
 
@@ -817,14 +816,19 @@ impl<T: ?Sized, const COUNT: usize> Node<T, COUNT> {
                 }
             }
             Self::Branch(children) => {
-                let last_child_idx = self.length() - 1;
-                let last_child = self.branch().children.get(last_child_idx).unwrap().clone();
+                let last_child_index = self.length() - 1;
+                let last_child = self
+                    .branch()
+                    .children
+                    .get(last_child_index)
+                    .unwrap()
+                    .clone();
                 let result = last_child.try_push(value.clone());
 
                 match result {
                     PushResult::Update(updated_child) => {
                         // Path-copy the parent to point to the updated child node.
-                        let replaced = self.replace_child(last_child_idx, updated_child).unwrap();
+                        let replaced = self.replace_child(last_child_index, updated_child).unwrap();
                         PushResult::Update(replaced)
                     }
                     PushResult::Full => {
@@ -886,16 +890,16 @@ impl<T: ?Sized, const COUNT: usize> Node<T, COUNT> {
         }
     }
 
-    fn truncate(&self, len: usize) -> TruncateResult<T, COUNT> {
+    fn truncate(&self, length: usize) -> TruncateResult<T, COUNT> {
         match self {
             Self::Leaf(leaf) => {
-                if len == 0 {
+                if length == 0 {
                     return TruncateResult::Empty;
                 }
 
                 let mut node = self.clone();
 
-                node.leaf_mut().values.truncate(len);
+                node.leaf_mut().values.truncate(length);
 
                 TruncateResult::Node(Arc::new(node))
             }
@@ -903,17 +907,17 @@ impl<T: ?Sized, const COUNT: usize> Node<T, COUNT> {
             Self::Branch(branch) => {
                 let span = self.child_span();
 
-                let child_index = len / span;
-                let child_len = len % span;
+                let child_index = length / span;
+                let child_length = length % span;
 
                 let mut node = self.clone();
 
-                if child_len == 0 {
+                if child_length == 0 {
                     node.branch_mut().children.truncate(child_index);
                 } else {
                     let child = unsafe { branch.children.get_unchecked(child_index) };
 
-                    match child.truncate(child_len) {
+                    match child.truncate(child_length) {
                         TruncateResult::Empty => {
                             node.branch_mut().children.truncate(child_index);
                         }
@@ -1072,3 +1076,6 @@ impl<T: ?Sized, const COUNT: usize> AppendChildResult<T, COUNT> {
 fn uninit_array<T, const N: usize>() -> [MaybeUninit<T>; N] {
     unsafe { MaybeUninit::uninit().assume_init() }
 }
+
+#[cfg(test)]
+mod test;

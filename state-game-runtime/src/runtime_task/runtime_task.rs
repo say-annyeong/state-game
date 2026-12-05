@@ -243,7 +243,7 @@ impl RuntimeTask {
     }
 
     /// Runs instructions until yielding (`Call` or `Return`), reaching the end
-    /// of the instruction stream (`Finished`), trapping, or exceeding `max_steps`
+    /// of the instruction stream (`Finished`), trapping, or exceeding `maximum_steps`
     /// or `deadline`.
     ///
     /// # Contract
@@ -254,7 +254,7 @@ impl RuntimeTask {
     ///   before returning `Err(trap)`.
     pub fn run_until_yield_with_budget(
         &mut self,
-        max_steps: Option<u64>,
+        maximum_steps: Option<u64>,
         deadline: Option<Instant>,
     ) -> Result<RuntimeTaskYield, RuntimeTaskTrap> {
         self.log(RuntimeTaskLogLevel::Info, "Virtual Machine Resume");
@@ -262,7 +262,7 @@ impl RuntimeTask {
         let mut executed_steps: u64 = 0;
 
         while self.instruction_pointer < self.instructions.len() {
-            if let Some(limit) = max_steps {
+            if let Some(limit) = maximum_steps {
                 if executed_steps >= limit {
                     let trap = self.trap(TrapReason::InstructionBudgetExceeded {
                         executed: executed_steps,
@@ -284,9 +284,9 @@ impl RuntimeTask {
             }
 
             executed_steps += 1;
-            let instr = self.instructions[self.instruction_pointer].clone();
+            let instruction = self.instructions[self.instruction_pointer].clone();
 
-            match self.execute(&instr) {
+            match self.execute(&instruction) {
                 Ok(ExecutionResult::Advance) => {
                     self.instruction_pointer += 1;
                 }
@@ -353,17 +353,20 @@ impl RuntimeTask {
         Ok(())
     }
 
-    fn execute(&mut self, instr: &ConcreteInstruction) -> Result<ExecutionResult, RuntimeTaskTrap> {
-        match instr {
+    fn execute(
+        &mut self,
+        instruction: &ConcreteInstruction,
+    ) -> Result<ExecutionResult, RuntimeTaskTrap> {
+        match instruction {
             Instruction::Bind {
                 slot,
                 type_name,
                 value,
             } => {
-                let v = parse_literal(type_name, value).ok_or_else(|| {
+                let parsed_value = parse_literal(type_name, value).ok_or_else(|| {
                     self.trap(TrapReason::VerifierBug("Type Mismatch".to_string()))
                 })?;
-                self.write(*slot, Arc::new(v))?;
+                self.write(*slot, Arc::new(parsed_value))?;
                 Ok(ExecutionResult::Advance)
             }
 
@@ -375,7 +378,7 @@ impl RuntimeTask {
             } => {
                 let arguments = inputs
                     .iter()
-                    .map(|s| self.read(*s))
+                    .map(|slot| self.read(*slot))
                     .collect::<Result<Vec<_>, _>>()?;
                 let result = self.dispatch(*function_name, &arguments)?;
                 self.write(*output, result)?;
@@ -395,8 +398,8 @@ impl RuntimeTask {
                 true_target_position,
                 false_target_position,
             } => {
-                let v = self.read(*condition)?;
-                let b = match &*v {
+                let condition_value = self.read(*condition)?;
+                let boolean_value = match &*condition_value {
                     RuntimeValue::Boolean(b) => *b,
                     _ => {
                         return Err(self.trap(TrapReason::VerifierBug("Type Mismatch".to_string())));
@@ -409,7 +412,7 @@ impl RuntimeTask {
                         true_target_position, false_target_position
                     ),
                 );
-                Ok(ExecutionResult::Goto(if b {
+                Ok(ExecutionResult::Goto(if boolean_value {
                     self.log(
                         RuntimeTaskLogLevel::Debug,
                         format!("Jump to {}", true_target_position),
@@ -432,7 +435,7 @@ impl RuntimeTask {
             } => {
                 let arguments = inputs
                     .iter()
-                    .map(|s| self.read(*s))
+                    .map(|slot| self.read(*slot))
                     .collect::<Result<Vec<_>, _>>()?;
                 let result = self.special_dispatch(*function_name, &arguments)?;
                 self.write(*output, result)?;
@@ -483,10 +486,10 @@ impl RuntimeTask {
     /// Dispatches a pure built-in [`Functions`] operation against pre-read slot arguments.
     fn dispatch(
         &self,
-        func: Functions,
+        function: Functions,
         arguments: &[Arc<RuntimeValue>],
     ) -> Result<Arc<RuntimeValue>, RuntimeTaskTrap> {
-        match func {
+        match function {
             Functions::AddInteger => {
                 if arguments.len() != 2 {
                     return Err(self.trap(TrapReason::VerifierBug(
@@ -566,9 +569,11 @@ impl RuntimeTask {
                     )));
                 }
                 let base = arguments[0].integer();
-                let exp = arguments[1].integer();
-                let exp_u = u32::try_from(*exp).unwrap_or(0);
-                Ok(Arc::new(RuntimeValue::Integer(base.wrapping_pow(exp_u))))
+                let exponent = arguments[1].integer();
+                let exponent_unsigned = u32::try_from(*exponent).unwrap_or(0);
+                Ok(Arc::new(RuntimeValue::Integer(
+                    base.wrapping_pow(exponent_unsigned),
+                )))
             }
 
             Functions::AddFloat => {
@@ -743,26 +748,28 @@ impl RuntimeTask {
                     arguments[0].string().chars().count() as i64,
                 )))
             }
-            Functions::StringGetChar => {
+            Functions::StringGetCharacter => {
                 if arguments.len() != 2 {
                     return Err(self.trap(TrapReason::VerifierBug(
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                let s = arguments[0].string();
+                let string_value = arguments[0].string();
                 let index = arguments[1].integer();
-                let chars: Vec<char> = s.chars().collect();
-                let len = chars.len();
-                let i = usize::try_from(*index)
+                let characters: Vec<char> = string_value.chars().collect();
+                let length = characters.len();
+                let character_index = usize::try_from(*index)
                     .ok()
-                    .filter(|&i| i < len)
+                    .filter(|&character_index| character_index < length)
                     .ok_or_else(|| {
                         self.trap(TrapReason::StringIndexOutOfBounds {
                             index: *index,
-                            length: len,
+                            length: length,
                         })
                     })?;
-                Ok(Arc::new(RuntimeValue::Char(chars[i])))
+                Ok(Arc::new(RuntimeValue::Character(
+                    characters[character_index],
+                )))
             }
 
             Functions::VectorGet => {
@@ -771,22 +778,22 @@ impl RuntimeTask {
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                let v = arguments[0].vector();
+                let vector_value = arguments[0].vector();
                 let index = arguments[1].integer();
-                let len = v.len();
-                let i = usize::try_from(*index)
+                let length = vector_value.len();
+                let vector_index = usize::try_from(*index)
                     .ok()
-                    .filter(|&i| i < len)
+                    .filter(|&vector_index| vector_index < length)
                     .ok_or_else(|| {
                         self.trap(TrapReason::IndexOutOfBounds {
                             index: *index,
-                            length: len,
+                            length: length,
                         })
                     })?;
-                v.get(i).ok_or_else(|| {
+                vector_value.get(vector_index).ok_or_else(|| {
                     self.trap(TrapReason::IndexOutOfBounds {
                         index: *index,
-                        length: len,
+                        length: length,
                     })
                 })
             }
@@ -806,9 +813,9 @@ impl RuntimeTask {
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                let v = arguments[0].vector();
-                let v = v.push((arguments[1]).clone());
-                Ok(Arc::new(RuntimeValue::Vector(v)))
+                let vector_value = arguments[0].vector();
+                let vector_value = vector_value.push((arguments[1]).clone());
+                Ok(Arc::new(RuntimeValue::Vector(vector_value)))
             }
 
             Functions::VectorPop => {
@@ -817,15 +824,15 @@ impl RuntimeTask {
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                let v = arguments[0].vector();
-                if v.is_empty() {
+                let vector_value = arguments[0].vector();
+                if vector_value.is_empty() {
                     return Err(self.trap(TrapReason::IndexOutOfBounds {
                         index: -1,
                         length: 0,
                     }));
                 }
-                let v = v.pop().unwrap();
-                Ok(Arc::new(RuntimeValue::Vector(v)))
+                let vector_value = vector_value.pop().unwrap();
+                Ok(Arc::new(RuntimeValue::Vector(vector_value)))
             }
 
             Functions::IsSome => {
@@ -1075,7 +1082,7 @@ impl RuntimeTask {
                 Ok(Arc::new(RuntimeValue::Vector(
                     self.modification_namespace_list
                         .iter()
-                        .map(|ns| RuntimeValue::String(ns.0.clone()))
+                        .map(|namespace| RuntimeValue::String(namespace.0.clone()))
                         .collect(),
                 )))
             }
@@ -1088,7 +1095,7 @@ impl RuntimeTask {
                 let slot_index = *arguments[0].integer();
                 let value = usize::try_from(slot_index)
                     .ok()
-                    .and_then(|idx| self.input_slots.get(idx).cloned())
+                    .and_then(|index| self.input_slots.get(index).cloned())
                     .ok_or_else(|| {
                         self.trap(TrapReason::IndexOutOfBounds {
                             index: slot_index,
@@ -1150,7 +1157,9 @@ fn parse_literal(primitive_type: &PrimitiveType, lit: &Literal) -> Option<Runtim
         (PrimitiveType::String, Literal::String(s)) => {
             Some(RuntimeValue::String(Arc::from(s.clone())))
         }
-        (PrimitiveType::Char, Literal::Char(c)) => Some(RuntimeValue::Char(*c)),
+        (PrimitiveType::Character, Literal::Character(character)) => {
+            Some(RuntimeValue::Character(*character))
+        }
         (PrimitiveType::Boolean, Literal::Boolean(b)) => Some(RuntimeValue::Boolean(*b)),
         _ => None,
     }
@@ -1168,17 +1177,17 @@ pub struct Logger {
 }
 
 impl Logger {
-    /// Creates a non-verbose [`Logger`] reading from `rx`.
-    pub fn new(rx: Receiver<RuntimeTaskEvent>) -> Self {
+    /// Creates a non-verbose [`Logger`] reading from `receiver`.
+    pub fn new(receiver: Receiver<RuntimeTaskEvent>) -> Self {
         Self {
-            channel_receiver: rx,
+            channel_receiver: receiver,
             verbose: false,
         }
     }
 
     /// Enables or disables printing slot `StateChange` events.
-    pub fn with_verbose(mut self, v: bool) -> Self {
-        self.verbose = v;
+    pub fn with_verbose(mut self, verbose: bool) -> Self {
+        self.verbose = verbose;
         self
     }
 

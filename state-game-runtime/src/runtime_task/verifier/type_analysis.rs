@@ -31,7 +31,7 @@ pub type ConcreteProgram = Arc<[(ConcreteFunctionMetadata, Arc<[ConcreteInstruct
 /// # Assumptions
 /// - Only programs returned via `Ok(AnalyzedProgram)` from [`analyze`] have passed
 ///   both type inference and contract verification with zero errors.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct AnalyzedProgram {
     pub functions: ConcreteProgram,
     pub generic_interner: GenericTypeInterner,
@@ -43,6 +43,7 @@ pub struct AnalyzedProgram {
 /// # Contract
 /// - Consumers must never schedule `program` when `inference_errors` or
 ///   `contract_errors` is non-empty.
+#[derive(Debug)]
 pub struct AnalysisFailure {
     pub program: Option<AnalyzedProgram>,
     pub inference_errors: Vec<InferenceError>,
@@ -62,18 +63,17 @@ pub fn analyze(
     expression_functions: &[(ExpressionFunctionMetadata, Arc<[ExpressionInstruction]>)],
     generic_interner: GenericTypeInterner,
 ) -> Result<AnalyzedProgram, AnalysisFailure> {
-    let (functions, generic_interner, concrete_interner) = match
-        TypeInference::with_interner(expression_functions, generic_interner).infer()
-    {
-        Ok(result) => result,
-        Err(inference_errors) => {
-            return Err(AnalysisFailure {
-                program: None,
-                inference_errors,
-                contract_errors: Vec::new(),
-            });
-        }
-    };
+    let (functions, generic_interner, concrete_interner) =
+        match TypeInference::with_interner(expression_functions, generic_interner).infer() {
+            Ok(result) => result,
+            Err(inference_errors) => {
+                return Err(AnalysisFailure {
+                    program: None,
+                    inference_errors,
+                    contract_errors: Vec::new(),
+                });
+            }
+        };
     let program = AnalyzedProgram {
         functions: Arc::from(functions),
         generic_interner,

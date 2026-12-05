@@ -7,7 +7,7 @@
 //!
 //! # Exclusions
 //! - Does not clear `global_memory` between ticks (owned by the outer engine).
-//! - Does not enforce `SchedulerOption::max_cpu_using` yet (reserved field).
+//! - Does not enforce `SchedulerOption::maximum_central_processing_unit_usage` yet (reserved field).
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -30,30 +30,30 @@ use crate::runtime_task::{
 /// Resource limits and scheduling options applied to a single [`Scheduler::tick`] call.
 ///
 /// # Constraints
-/// - `max_cpu_using` is reserved for future OS-level CPU throttling and is not
+/// - `maximum_central_processing_unit_usage` is reserved for future processor throttling and is not
 ///   currently enforced.
-/// - `max_tick_duration` uses checked timestamp arithmetic so `Duration::MAX`
+/// - `maximum_tick_duration` uses checked timestamp arithmetic so `Duration::MAX`
 ///   disables the deadline without overflowing `Instant`.
 #[non_exhaustive]
 pub struct SchedulerOption {
-    /// Upper CPU usage percentage target (`0..=100`).
-    /// Reserved for future OS-level CPU measurement; currently unenforced.
-    pub max_cpu_using: u8,
+    /// Upper processor usage percentage target (`0..=100`).
+    /// Reserved for future OS-level processor measurement; currently unenforced.
+    pub maximum_central_processing_unit_usage: u8,
     /// Approximate memory ceiling in megabytes across active tasks and global memory.
-    pub max_ram_using: u64,
+    pub maximum_memory_usage: u64,
     /// Maximum wall-clock duration allowed for a single tick (`Duration::MAX` = no limit).
-    pub max_tick_duration: Duration,
+    pub maximum_tick_duration: Duration,
     /// Maximum instruction steps executed per `run_until_yield_with_budget` slice (`None` = unlimited).
-    pub max_instructions_per_run: Option<u64>,
+    pub maximum_instructions_per_run: Option<u64>,
 }
 
 impl Default for SchedulerOption {
     fn default() -> Self {
         Self {
-            max_cpu_using: 20,
-            max_ram_using: 8192,
-            max_tick_duration: Duration::MAX,
-            max_instructions_per_run: Some(1_000_000),
+            maximum_central_processing_unit_usage: 20,
+            maximum_memory_usage: 8192,
+            maximum_tick_duration: Duration::MAX,
+            maximum_instructions_per_run: Some(1_000_000),
         }
     }
 }
@@ -63,9 +63,9 @@ enum TaskState {
     /// Ready to be executed or resumed.
     Ready,
 
-    /// Yielded on `DefinedCall` and suspended until `callee_id` terminates.
+    /// Yielded on `DefinedCall` and suspended until `callee_identifier` terminates.
     WaitingForReturn {
-        callee_id: RuntimeTaskIdentifier,
+        callee_identifier: RuntimeTaskIdentifier,
         destination_slots: Vec<Slot>,
     },
 
@@ -107,12 +107,14 @@ pub struct Scheduler {
     states: HashMap<RuntimeTaskIdentifier, TaskState>,
 
     /// Monotonic counter used to allocate fresh [`RuntimeTaskIdentifier`] values.
-    next_task_id: RuntimeTaskIdentifier,
+    next_task_identifier: RuntimeTaskIdentifier,
 
     /// Shared global memory map accessible within a tick via special calls.
     global_memory: Arc<DashMap<(Namespace, Identifier), RuntimeValue>>,
 
     /// Namespaces this scheduler permits tasks to mutate in `global_memory`.
+    /// Externally, it serves the role of a game's mod list.
+    /// Internally, it follows the contract described above.
     modification_namespace_list: Arc<[Namespace]>,
 
     /// Bounded diagnostic log channel receiver drained via [`Scheduler::drain_logs`].
@@ -128,16 +130,16 @@ impl Scheduler {
         global_memory: Arc<DashMap<(Namespace, Identifier), RuntimeValue>>,
         modification_namespace_list: Arc<[Namespace]>,
     ) -> Self {
-        let (log_tx, log_rx) = bounded(4096);
+        let (log_sender, log_receiver) = bounded(4096);
         Self {
             functions,
             tasks: HashMap::new(),
             states: HashMap::new(),
-            next_task_id: 0,
+            next_task_identifier: 0,
             global_memory,
             modification_namespace_list,
-            _log_receiver: log_rx,
-            log_sender: log_tx,
+            _log_receiver: log_receiver,
+            log_sender,
         }
     }
 
@@ -155,11 +157,11 @@ impl Scheduler {
         let (metadata, instructions) = self.find_function(function_identifier)?;
         let slot_count = metadata.slot_types.len();
 
-        let id = self.alloc_task_id();
+        let identifier = self.allocate_task_identifier();
 
         let mut task = RuntimeTask::new(
             self.log_sender.clone(),
-            id,
+            identifier,
             instructions,
             self.global_memory.clone(),
             self.modification_namespace_list.clone(),
@@ -173,21 +175,25 @@ impl Scheduler {
             }
         }
 
-        self.tasks.insert(id, task);
-        self.states.insert(id, TaskState::Ready);
-        Some(id)
+        self.tasks.insert(identifier, task);
+        self.states.insert(identifier, TaskState::Ready);
+        Some(identifier)
     }
 
-    /// Spawns a new task for `function_identifier`, forwarding `source_task_id`'s
+    /// Spawns a new task for `function_identifier`, forwarding `source_task_identifier`'s
     /// `output_slots` directly as the new task's `input_slots`.
     ///
-    /// Returns `None` if either `source_task_id` or `function_identifier` does not exist.
+    /// Returns `None` if either `source_task_identifier` or `function_identifier` does not exist.
     pub fn spawn_from_output(
         &mut self,
         function_identifier: FunctionIdentifier,
-        source_task_id: RuntimeTaskIdentifier,
+        source_task_identifier: RuntimeTaskIdentifier,
     ) -> Option<RuntimeTaskIdentifier> {
-        let outputs = self.tasks.get(&source_task_id)?.output_slots.clone();
+        let outputs = self
+            .tasks
+            .get(&source_task_identifier)?
+            .output_slots
+            .clone();
         self.spawn(function_identifier, outputs)
     }
 
@@ -203,42 +209,44 @@ impl Scheduler {
     ///      to any waiting parent and marks `Finished`.
     ///    - `Err(trap)`: marks the task `Trapped` and propagates `ChildTaskTrapped` up all
     ///      waiting ancestor tasks.
-    /// 3. Aborts all remaining `Ready` or `WaitingForReturn` tasks when `max_tick_duration`
-    ///    or `max_ram_using` is exceeded.
+    /// 3. Aborts all remaining `Ready` or `WaitingForReturn` tasks when `maximum_tick_duration`
+    ///    or `maximum_memory_usage` is exceeded.
     ///
-    /// Returns every `(task_id, trap)` recorded during this tick.
+    /// Returns every `(task_identifier, trap)` recorded during this tick.
     pub fn tick(
         &mut self,
         option: SchedulerOption,
     ) -> Vec<(RuntimeTaskIdentifier, RuntimeTaskTrap)> {
-        let deadline = Instant::now().checked_add(option.max_tick_duration);
-        let ram_limit_bytes: u64 = option.max_ram_using.saturating_mul(1024 * 1024);
+        let deadline = Instant::now().checked_add(option.maximum_tick_duration);
+        let memory_limit_bytes: u64 = option.maximum_memory_usage.saturating_mul(1024 * 1024);
 
         let mut traps: Vec<(RuntimeTaskIdentifier, RuntimeTaskTrap)> = Vec::new();
 
         let mut ready_queue: VecDeque<RuntimeTaskIdentifier> = self
             .states
             .iter()
-            .filter_map(|(id, state)| matches!(state, TaskState::Ready).then_some(*id))
+            .filter_map(|(identifier, state)| {
+                matches!(state, TaskState::Ready).then_some(*identifier)
+            })
             .collect();
 
-        while let Some(task_id) = ready_queue.pop_front() {
-            if !matches!(self.states.get(&task_id), Some(TaskState::Ready)) {
+        while let Some(task_identifier) = ready_queue.pop_front() {
+            if !matches!(self.states.get(&task_identifier), Some(TaskState::Ready)) {
                 continue;
             }
 
-            if deadline.is_some_and(|dl| Instant::now() >= dl) {
+            if deadline.is_some_and(|deadline_instant| Instant::now() >= deadline_instant) {
                 self.abort_remaining_tasks(TrapReason::TimeBudgetExceeded, &mut traps);
                 break;
             }
 
-            if ram_limit_bytes < u64::MAX {
-                let estimated = self.estimate_ram_usage();
-                if estimated > ram_limit_bytes {
+            if memory_limit_bytes < u64::MAX {
+                let estimated = self.estimate_memory_usage();
+                if estimated > memory_limit_bytes {
                     self.abort_remaining_tasks(
                         TrapReason::MemoryBudgetExceeded {
                             estimated_bytes: estimated,
-                            limit_bytes: ram_limit_bytes,
+                            limit_bytes: memory_limit_bytes,
                         },
                         &mut traps,
                     );
@@ -246,22 +254,27 @@ impl Scheduler {
                 }
             }
 
-            let Some(task) = self.tasks.get_mut(&task_id) else {
+            let Some(task) = self.tasks.get_mut(&task_identifier) else {
                 continue;
             };
 
             let yield_result =
-                task.run_until_yield_with_budget(option.max_instructions_per_run, deadline);
+                task.run_until_yield_with_budget(option.maximum_instructions_per_run, deadline);
 
             match yield_result {
                 Ok(RuntimeTaskYield::Finished) => {
                     let outputs = self
                         .tasks
-                        .get(&task_id)
-                        .map(|t| t.output_slots.clone())
+                        .get(&task_identifier)
+                        .map(|task| task.output_slots.clone())
                         .unwrap_or_default();
-                    self.states.insert(task_id, TaskState::Finished);
-                    self.resume_parent_if_waiting(task_id, outputs, &mut ready_queue, &mut traps);
+                    self.states.insert(task_identifier, TaskState::Finished);
+                    self.resume_parent_if_waiting(
+                        task_identifier,
+                        outputs,
+                        &mut ready_queue,
+                        &mut traps,
+                    );
                 }
 
                 Ok(RuntimeTaskYield::Call {
@@ -271,11 +284,11 @@ impl Scheduler {
                 }) => match self.find_function(function_identifier) {
                     Some((metadata, instructions)) => {
                         let slot_count = metadata.slot_types.len();
-                        let child_id = self.alloc_task_id();
+                        let child_identifier = self.allocate_task_identifier();
 
                         let mut child = RuntimeTask::new(
                             self.log_sender.clone(),
-                            child_id,
+                            child_identifier,
                             instructions,
                             self.global_memory.clone(),
                             self.modification_namespace_list.clone(),
@@ -289,32 +302,32 @@ impl Scheduler {
                             }
                         }
 
-                        self.tasks.insert(child_id, child);
-                        self.states.insert(child_id, TaskState::Ready);
+                        self.tasks.insert(child_identifier, child);
+                        self.states.insert(child_identifier, TaskState::Ready);
                         self.states.insert(
-                            task_id,
+                            task_identifier,
                             TaskState::WaitingForReturn {
-                                callee_id: child_id,
+                                callee_identifier: child_identifier,
                                 destination_slots,
                             },
                         );
-                        ready_queue.push_back(child_id);
+                        ready_queue.push_back(child_identifier);
                     }
                     None => {
                         let trap = RuntimeTaskTrap {
                             trapped_position: self
                                 .tasks
-                                .get(&task_id)
-                                .map(|t| t.instruction_pointer)
+                                .get(&task_identifier)
+                                .map(|task| task.instruction_pointer)
                                 .unwrap_or(0),
                             reason: TrapReason::VerifierBug(format!(
                                 "DefinedCall: function {function_identifier} not found"
                             )),
                         };
-                        traps.push((task_id, trap.clone()));
+                        traps.push((task_identifier, trap.clone()));
                         self.states
-                            .insert(task_id, TaskState::Trapped(trap.clone()));
-                        self.fail_parent_if_waiting(task_id, trap, &mut traps);
+                            .insert(task_identifier, TaskState::Trapped(trap.clone()));
+                        self.fail_parent_if_waiting(task_identifier, trap, &mut traps);
                     }
                 },
 
@@ -324,15 +337,15 @@ impl Scheduler {
                 }) => {
                     let final_outputs = if outputs.is_empty() {
                         self.tasks
-                            .get(&task_id)
-                            .map(|t| t.output_slots.clone())
+                            .get(&task_identifier)
+                            .map(|task| task.output_slots.clone())
                             .unwrap_or_default()
                     } else {
                         outputs
                     };
-                    self.states.insert(task_id, TaskState::Finished);
+                    self.states.insert(task_identifier, TaskState::Finished);
                     self.resume_parent_if_waiting(
-                        task_id,
+                        task_identifier,
                         final_outputs,
                         &mut ready_queue,
                         &mut traps,
@@ -340,10 +353,10 @@ impl Scheduler {
                 }
 
                 Err(trap) => {
-                    traps.push((task_id, trap.clone()));
+                    traps.push((task_identifier, trap.clone()));
                     self.states
-                        .insert(task_id, TaskState::Trapped(trap.clone()));
-                    self.fail_parent_if_waiting(task_id, trap, &mut traps);
+                        .insert(task_identifier, TaskState::Trapped(trap.clone()));
+                    self.fail_parent_if_waiting(task_identifier, trap, &mut traps);
                 }
             }
         }
@@ -355,20 +368,27 @@ impl Scheduler {
     pub fn is_idle(&self) -> bool {
         self.states
             .values()
-            .all(|s| matches!(s, TaskState::Finished | TaskState::Trapped(_)))
+            .all(|state| matches!(state, TaskState::Finished | TaskState::Trapped(_)))
     }
 
-    /// Returns an immutable slice of `task_id`'s local slots, if the task exists.
-    pub fn read_slots(&self, task_id: RuntimeTaskIdentifier) -> Option<&[Arc<RuntimeValue>]> {
-        self.tasks.get(&task_id).map(|t| t.slots.as_slice())
+    /// Returns an immutable slice of `task_identifier`'s local slots, if the task exists.
+    pub fn read_slots(
+        &self,
+        task_identifier: RuntimeTaskIdentifier,
+    ) -> Option<&[Arc<RuntimeValue>]> {
+        self.tasks
+            .get(&task_identifier)
+            .map(|task| task.slots.as_slice())
     }
 
-    /// Returns an immutable slice of `task_id`'s `output_slots`, if the task exists.
+    /// Returns an immutable slice of `task_identifier`'s `output_slots`, if the task exists.
     pub fn read_output_slots(
         &self,
-        task_id: RuntimeTaskIdentifier,
+        task_identifier: RuntimeTaskIdentifier,
     ) -> Option<&[Arc<RuntimeValue>]> {
-        self.tasks.get(&task_id).map(|t| t.output_slots.as_slice())
+        self.tasks
+            .get(&task_identifier)
+            .map(|task| task.output_slots.as_slice())
     }
 
     /// Drains all currently buffered [`RuntimeTaskEvent`] records from the bounded log channel.
@@ -383,42 +403,45 @@ impl Scheduler {
         let completed_ids: Vec<RuntimeTaskIdentifier> = self
             .states
             .iter()
-            .filter_map(|(id, state)| {
-                matches!(state, TaskState::Finished | TaskState::Trapped(_)).then_some(*id)
+            .filter_map(|(identifier, state)| {
+                matches!(state, TaskState::Finished | TaskState::Trapped(_)).then_some(*identifier)
             })
             .collect();
 
-        for id in completed_ids {
-            self.states.remove(&id);
-            self.tasks.remove(&id);
+        for identifier in completed_ids {
+            self.states.remove(&identifier);
+            self.tasks.remove(&identifier);
         }
     }
 
-    /// Looks up the first function entry matching `id` (`sub_function_identifier` is ignored).
+    /// Looks up the first function entry matching `identifier` (`sub_function_identifier` is ignored).
     fn find_function(
         &self,
-        id: FunctionIdentifier,
+        identifier: FunctionIdentifier,
     ) -> Option<(&ConcreteFunctionMetadata, Arc<[ConcreteInstruction]>)> {
         self.functions
             .iter()
-            .find(|(metadata, _)| metadata.function_identifier == id)
-            .map(|(metadata, instrs)| (metadata, instrs.clone()))
+            .find(|(metadata, _)| metadata.function_identifier == identifier)
+            .map(|(metadata, instructions)| (metadata, instructions.clone()))
     }
 
-    fn alloc_task_id(&mut self) -> RuntimeTaskIdentifier {
-        let id = self.next_task_id;
-        self.next_task_id += 1;
-        id
+    fn allocate_task_identifier(&mut self) -> RuntimeTaskIdentifier {
+        let identifier = self.next_task_identifier;
+        self.next_task_identifier += 1;
+        identifier
     }
 
     fn find_waiting_parent(
         &self,
-        child_id: RuntimeTaskIdentifier,
+        child_identifier: RuntimeTaskIdentifier,
     ) -> Option<RuntimeTaskIdentifier> {
-        self.states.iter().find_map(|(id, state)| {
-            if let TaskState::WaitingForReturn { callee_id, .. } = state {
-                if *callee_id == child_id {
-                    return Some(*id);
+        self.states.iter().find_map(|(identifier, state)| {
+            if let TaskState::WaitingForReturn {
+                callee_identifier, ..
+            } = state
+            {
+                if *callee_identifier == child_identifier {
+                    return Some(*identifier);
                 }
             }
             None
@@ -429,18 +452,18 @@ impl Scheduler {
     /// or traps and propagates failure upward if `resume_call` fails.
     fn resume_parent_if_waiting(
         &mut self,
-        child_id: RuntimeTaskIdentifier,
+        child_identifier: RuntimeTaskIdentifier,
         outputs: Vec<Arc<RuntimeValue>>,
         ready_queue: &mut VecDeque<RuntimeTaskIdentifier>,
         traps: &mut Vec<(RuntimeTaskIdentifier, RuntimeTaskTrap)>,
     ) {
-        let Some(parent_id) = self.find_waiting_parent(child_id) else {
+        let Some(parent_identifier) = self.find_waiting_parent(child_identifier) else {
             return;
         };
 
         let destination_slots = if let Some(TaskState::WaitingForReturn {
             destination_slots, ..
-        }) = self.states.get(&parent_id)
+        }) = self.states.get(&parent_identifier)
         {
             destination_slots.clone()
         } else {
@@ -450,45 +473,45 @@ impl Scheduler {
         let pairs: Vec<(Slot, Arc<RuntimeValue>)> =
             destination_slots.into_iter().zip(outputs).collect();
 
-        if let Some(parent_task) = self.tasks.get_mut(&parent_id) {
+        if let Some(parent_task) = self.tasks.get_mut(&parent_identifier) {
             if let Err(trap) = parent_task.resume_call(pairs) {
-                traps.push((parent_id, trap.clone()));
+                traps.push((parent_identifier, trap.clone()));
                 self.states
-                    .insert(parent_id, TaskState::Trapped(trap.clone()));
-                self.fail_parent_if_waiting(parent_id, trap, traps);
+                    .insert(parent_identifier, TaskState::Trapped(trap.clone()));
+                self.fail_parent_if_waiting(parent_identifier, trap, traps);
                 return;
             }
         }
 
-        self.states.insert(parent_id, TaskState::Ready);
-        ready_queue.push_back(parent_id);
+        self.states.insert(parent_identifier, TaskState::Ready);
+        ready_queue.push_back(parent_identifier);
     }
 
-    /// Transitions all waiting ancestor tasks of a trapped `child_id` into `Trapped`
+    /// Transitions all waiting ancestor tasks of a trapped `child_identifier` into `Trapped`
     /// with `TrapReason::ChildTaskTrapped`.
     fn fail_parent_if_waiting(
         &mut self,
-        mut child_id: RuntimeTaskIdentifier,
+        mut child_identifier: RuntimeTaskIdentifier,
         mut cause: RuntimeTaskTrap,
         traps: &mut Vec<(RuntimeTaskIdentifier, RuntimeTaskTrap)>,
     ) {
-        while let Some(parent_id) = self.find_waiting_parent(child_id) {
-            let parent_ip = self
+        while let Some(parent_identifier) = self.find_waiting_parent(child_identifier) {
+            let parent_instruction_pointer = self
                 .tasks
-                .get(&parent_id)
-                .map(|t| t.instruction_pointer)
+                .get(&parent_identifier)
+                .map(|task| task.instruction_pointer)
                 .unwrap_or(0);
             let parent_trap = RuntimeTaskTrap {
-                trapped_position: parent_ip,
+                trapped_position: parent_instruction_pointer,
                 reason: TrapReason::ChildTaskTrapped {
-                    callee_id: child_id,
+                    callee_identifier: child_identifier,
                     cause: Box::new(cause),
                 },
             };
-            traps.push((parent_id, parent_trap.clone()));
+            traps.push((parent_identifier, parent_trap.clone()));
             self.states
-                .insert(parent_id, TaskState::Trapped(parent_trap.clone()));
-            child_id = parent_id;
+                .insert(parent_identifier, TaskState::Trapped(parent_trap.clone()));
+            child_identifier = parent_identifier;
             cause = parent_trap;
         }
     }
@@ -501,24 +524,24 @@ impl Scheduler {
         let active_ids: Vec<RuntimeTaskIdentifier> = self
             .states
             .iter()
-            .filter_map(|(id, state)| {
+            .filter_map(|(identifier, state)| {
                 matches!(state, TaskState::Ready | TaskState::WaitingForReturn { .. })
-                    .then_some(*id)
+                    .then_some(*identifier)
             })
             .collect();
 
-        for id in active_ids {
-            let ip = self
+        for identifier in active_ids {
+            let instruction_pointer = self
                 .tasks
-                .get(&id)
-                .map(|t| t.instruction_pointer)
+                .get(&identifier)
+                .map(|task| task.instruction_pointer)
                 .unwrap_or(0);
             let trap = RuntimeTaskTrap {
-                trapped_position: ip,
+                trapped_position: instruction_pointer,
                 reason: reason.clone(),
             };
-            traps.push((id, trap.clone()));
-            self.states.insert(id, TaskState::Trapped(trap));
+            traps.push((identifier, trap.clone()));
+            self.states.insert(identifier, TaskState::Trapped(trap));
         }
     }
 
@@ -528,20 +551,20 @@ impl Scheduler {
     /// # Constraints
     /// - Heuristic estimate rather than exact allocator RSS; shared `Arc` values
     ///   referenced by multiple slots are counted per slot reference.
-    fn estimate_ram_usage(&self) -> u64 {
+    fn estimate_memory_usage(&self) -> u64 {
         const BYTES_PER_SLOT: u64 = 64;
         let task_bytes: u64 = self
             .tasks
             .values()
-            .map(|t| {
-                let slot_overhead = (t.slots.len() + t.input_slots.len() + t.output_slots.len())
-                    as u64
-                    * BYTES_PER_SLOT;
-                let value_bytes: u64 = t
+            .map(|task| {
+                let slot_overhead =
+                    (task.slots.len() + task.input_slots.len() + task.output_slots.len()) as u64
+                        * BYTES_PER_SLOT;
+                let value_bytes: u64 = task
                     .slots
                     .iter()
-                    .chain(t.input_slots.iter())
-                    .chain(t.output_slots.iter())
+                    .chain(task.input_slots.iter())
+                    .chain(task.output_slots.iter())
                     .map(|v| estimate_value_bytes(v))
                     .sum();
                 slot_overhead.saturating_add(value_bytes)
@@ -552,10 +575,10 @@ impl Scheduler {
             .global_memory
             .iter()
             .map(|entry| {
-                let (ns, id) = entry.key();
+                let (namespace, identifier) = entry.key();
                 BYTES_PER_SLOT
-                    .saturating_add(ns.0.len() as u64)
-                    .saturating_add(id.0.len() as u64)
+                    .saturating_add(namespace.0.len() as u64)
+                    .saturating_add(identifier.0.len() as u64)
                     .saturating_add(estimate_value_bytes(entry.value()))
             })
             .sum();
@@ -571,7 +594,7 @@ fn estimate_value_bytes(value: &RuntimeValue) -> u64 {
         | RuntimeValue::Integer(_)
         | RuntimeValue::Float(_)
         | RuntimeValue::Boolean(_)
-        | RuntimeValue::Char(_) => 0,
+        | RuntimeValue::Character(_) => 0,
         RuntimeValue::String(s) => s.len() as u64,
         RuntimeValue::Option(Some(inner)) => 16u64.saturating_add(estimate_value_bytes(inner)),
         RuntimeValue::Option(None) => 0,

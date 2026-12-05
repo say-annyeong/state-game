@@ -7,8 +7,8 @@
 
 use crate::runtime_task::{
     instruction::{
-        FunctionSignature, Functions, FunctionRegistry, SpecialFunctions,
-        FUNCTION_REGISTRY, SPECIAL_FUNCTIONS_REGISTRY,
+        FUNCTION_REGISTRY, FunctionRegistry, FunctionSignature, Functions,
+        SPECIAL_FUNCTIONS_REGISTRY, SpecialFunctions,
     },
     types::GenericTypeInterner,
 };

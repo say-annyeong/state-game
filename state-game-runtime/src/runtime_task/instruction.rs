@@ -3,7 +3,7 @@
 //! # Intent
 //! Parameterizes [`Instruction`] over [`InstructionTypeMaker`] so pre-lowering
 //! [`ExpressionInstruction`] and post-lowering [`ConcreteInstruction`] share one
-//! opcode representation without mixing generic and concrete type IDs.
+//! opcode representation without mixing generic and concrete type identifiers.
 //!
 //! # Constraints
 //! - Built-in signatures in `FUNCTION_REGISTRY` and `SPECIAL_FUNCTIONS_REGISTRY`
@@ -84,9 +84,7 @@ pub enum Instruction<Type: InstructionTypeMaker> {
     },
 
     /// Unconditionally sets the instruction pointer to `target_position`.
-    Jump {
-        target_position: usize,
-    },
+    Jump { target_position: usize },
 
     /// Reads boolean `condition` and branches to `true_target_position` or
     /// `false_target_position`.
@@ -111,7 +109,7 @@ pub enum Literal {
     Integer(i64),
     Float(f64),
     String(String),
-    Char(char),
+    Character(char),
     Boolean(bool),
 }
 
@@ -142,7 +140,7 @@ impl<const N: usize> FunctionRegistry<N> {
         index: usize,
         interner: &mut GenericTypeInterner,
     ) -> Option<FunctionSignature> {
-        self.builders.get(index).map(|f| f(interner))
+        self.builders.get(index).map(|builder| builder(interner))
     }
 }
 
@@ -151,35 +149,35 @@ fn primitive(primitive_type: PrimitiveType) -> TypeExpression {
 }
 
 fn vector_of(inner: TypeExpression, interner: &mut GenericTypeInterner) -> TypeExpression {
-    let id = interner.intern(inner);
-    TypeExpression::Vector(id)
+    let identifier = interner.intern(inner);
+    TypeExpression::Vector(identifier)
 }
 
 fn option_of(inner: TypeExpression, interner: &mut GenericTypeInterner) -> TypeExpression {
-    let id = interner.intern(inner);
-    TypeExpression::Option(id)
+    let identifier = interner.intern(inner);
+    TypeExpression::Option(identifier)
 }
 
 fn result_of(
     ok: TypeExpression,
-    err: TypeExpression,
+    error: TypeExpression,
     interner: &mut GenericTypeInterner,
 ) -> TypeExpression {
-    let ok_id = interner.intern(ok);
-    let err_id = interner.intern(err);
+    let ok_identifier = interner.intern(ok);
+    let error_identifier = interner.intern(error);
     TypeExpression::Result {
-        ok: ok_id,
-        err: err_id,
+        ok: ok_identifier,
+        error: error_identifier,
     }
 }
 
-fn generic(id: u64) -> TypeExpression {
-    TypeExpression::Generic(GenericIdentifier(id))
+fn generic(identifier: u64) -> TypeExpression {
+    TypeExpression::Generic(GenericIdentifier(identifier))
 }
 
-fn generic_parameter(id: u64) -> GenericParameter {
+fn generic_parameter(identifier: u64) -> GenericParameter {
     GenericParameter {
-        id: GenericIdentifier(id),
+        identifier: GenericIdentifier(identifier),
         kind: GenericKind::Type,
         constraints: &[],
     }
@@ -190,56 +188,56 @@ fn generic_parameter(id: u64) -> GenericParameter {
 ///
 /// # Contract
 /// - Paired 1-to-1 with `FUNCTION_REGISTRY` in variant declaration order.
-/// - `VectorGet`, `VectorPop`, `StringGetChar`, `DivInteger`, `RemInteger`,
+/// - `VectorGet`, `VectorPop`, `StringGetCharacter`, `DivInteger`, `RemInteger`,
 ///   `RemEuclidInteger`, and `Unwrap*` trap at runtime on domain/bounds failures.
 define_function_registry!(
     pub enum Functions;
     pub const FUNCTION_REGISTRY;
 
     AddInteger => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::Integer), primitive(PrimitiveType::Integer)],
             output: primitive(PrimitiveType::Integer),
         }
     },
     SubInteger => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::Integer), primitive(PrimitiveType::Integer)],
             output: primitive(PrimitiveType::Integer),
         }
     },
     MulInteger => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::Integer), primitive(PrimitiveType::Integer)],
             output: primitive(PrimitiveType::Integer),
         }
     },
     DivInteger => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::Integer), primitive(PrimitiveType::Integer)],
             output: primitive(PrimitiveType::Integer),
         }
     },
     RemInteger => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::Integer), primitive(PrimitiveType::Integer)],
             output: primitive(PrimitiveType::Integer),
         }
     },
     RemEuclidInteger => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::Integer), primitive(PrimitiveType::Integer)],
             output: primitive(PrimitiveType::Integer),
         }
     },
     PowInteger => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::Integer), primitive(PrimitiveType::Integer)],
             output: primitive(PrimitiveType::Integer),
@@ -247,35 +245,35 @@ define_function_registry!(
     },
 
     AddFloat => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::Float), primitive(PrimitiveType::Float)],
             output: primitive(PrimitiveType::Float),
         }
     },
     SubFloat => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::Float), primitive(PrimitiveType::Float)],
             output: primitive(PrimitiveType::Float),
         }
     },
     MulFloat => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::Float), primitive(PrimitiveType::Float)],
             output: primitive(PrimitiveType::Float),
         }
     },
     DivFloat => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::Float), primitive(PrimitiveType::Float)],
             output: primitive(PrimitiveType::Float),
         }
     },
     PowFloat => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::Float), primitive(PrimitiveType::Float)],
             output: primitive(PrimitiveType::Float),
@@ -283,42 +281,42 @@ define_function_registry!(
     },
 
     EqualInteger => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::Integer), primitive(PrimitiveType::Integer)],
             output: primitive(PrimitiveType::Boolean),
         }
     },
     NotEqualInteger => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::Integer), primitive(PrimitiveType::Integer)],
             output: primitive(PrimitiveType::Boolean),
         }
     },
     GreaterThanInteger => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::Integer), primitive(PrimitiveType::Integer)],
             output: primitive(PrimitiveType::Boolean),
         }
     },
     LessThanInteger => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::Integer), primitive(PrimitiveType::Integer)],
             output: primitive(PrimitiveType::Boolean),
         }
     },
     GreaterThanFloat => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::Float), primitive(PrimitiveType::Float)],
             output: primitive(PrimitiveType::Boolean),
         }
     },
     LessThanFloat => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::Float), primitive(PrimitiveType::Float)],
             output: primitive(PrimitiveType::Boolean),
@@ -326,28 +324,28 @@ define_function_registry!(
     },
 
     Not => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::Boolean)],
             output: primitive(PrimitiveType::Boolean),
         }
     },
     And => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::Boolean), primitive(PrimitiveType::Boolean)],
             output: primitive(PrimitiveType::Boolean),
         }
     },
     Or => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::Boolean), primitive(PrimitiveType::Boolean)],
             output: primitive(PrimitiveType::Boolean),
         }
     },
     Xor => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::Boolean), primitive(PrimitiveType::Boolean)],
             output: primitive(PrimitiveType::Boolean),
@@ -355,130 +353,130 @@ define_function_registry!(
     },
 
     EqualString => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::String), primitive(PrimitiveType::String)],
             output: primitive(PrimitiveType::Boolean),
         }
     },
     StringLength => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::String)],
             output: primitive(PrimitiveType::Integer),
         }
     },
-    StringGetChar => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+    StringGetCharacter => {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::String), primitive(PrimitiveType::Integer)],
-            output: primitive(PrimitiveType::Char),
+            output: primitive(PrimitiveType::Character),
         }
     },
     StringCombine => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::String), primitive(PrimitiveType::String)],
             output: primitive(PrimitiveType::String),
         }
     },
     StringToInteger => {
-        |i: &mut GenericTypeInterner| FunctionSignature {
+        |interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::String)],
-            output: option_of(primitive(PrimitiveType::Integer), i),
+            output: option_of(primitive(PrimitiveType::Integer), interner),
         }
     },
     StringToFloat => {
-        |i: &mut GenericTypeInterner| FunctionSignature {
+        |interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::String)],
-            output: option_of(primitive(PrimitiveType::Float), i),
+            output: option_of(primitive(PrimitiveType::Float), interner),
         }
     },
     StringToBoolean => {
-        |i: &mut GenericTypeInterner| FunctionSignature {
+        |interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![primitive(PrimitiveType::String)],
-            output: option_of(primitive(PrimitiveType::Boolean), i),
+            output: option_of(primitive(PrimitiveType::Boolean), interner),
         }
     },
 
     VectorGet => {
-        |i: &mut GenericTypeInterner| FunctionSignature {
+        |interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![generic_parameter(0)],
-            inputs: vec![vector_of(generic(0), i), primitive(PrimitiveType::Integer)],
+            inputs: vec![vector_of(generic(0), interner), primitive(PrimitiveType::Integer)],
             output: generic(0),
         }
     },
     VectorNew => {
-        |i: &mut GenericTypeInterner| FunctionSignature {
+        |interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![generic_parameter(0)],
             inputs: vec![],
-            output: vector_of(generic(0), i),
+            output: vector_of(generic(0), interner),
         }
     },
     VectorPush => {
-        |i: &mut GenericTypeInterner| FunctionSignature {
+        |interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![generic_parameter(0)],
-            inputs: vec![vector_of(generic(0), i), generic(0)],
-            output: vector_of(generic(0), i),
+            inputs: vec![vector_of(generic(0), interner), generic(0)],
+            output: vector_of(generic(0), interner),
         }
     },
     VectorPop => {
-        |i: &mut GenericTypeInterner| FunctionSignature {
+        |interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![generic_parameter(0)],
-            inputs: vec![vector_of(generic(0), i)],
-            output: vector_of(generic(0), i),
+            inputs: vec![vector_of(generic(0), interner)],
+            output: vector_of(generic(0), interner),
         }
     },
 
     IsSome => {
-        |i: &mut GenericTypeInterner| FunctionSignature {
+        |interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![generic_parameter(0)],
-            inputs: vec![option_of(generic(0), i)],
+            inputs: vec![option_of(generic(0), interner)],
             output: primitive(PrimitiveType::Boolean),
         }
     },
     IsNone => {
-        |i: &mut GenericTypeInterner| FunctionSignature {
+        |interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![generic_parameter(0)],
-            inputs: vec![option_of(generic(0), i)],
+            inputs: vec![option_of(generic(0), interner)],
             output: primitive(PrimitiveType::Boolean),
         }
     },
     IsOk => {
-        |i: &mut GenericTypeInterner| FunctionSignature {
+        |interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![generic_parameter(0), generic_parameter(1)],
-            inputs: vec![result_of(generic(0), generic(1), i)],
+            inputs: vec![result_of(generic(0), generic(1), interner)],
             output: primitive(PrimitiveType::Boolean),
         }
     },
     IsErr => {
-        |i: &mut GenericTypeInterner| FunctionSignature {
+        |interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![generic_parameter(0), generic_parameter(1)],
-            inputs: vec![result_of(generic(0), generic(1), i)],
+            inputs: vec![result_of(generic(0), generic(1), interner)],
             output: primitive(PrimitiveType::Boolean),
         }
     },
     UnwrapSome => {
-        |i: &mut GenericTypeInterner| FunctionSignature {
+        |interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![generic_parameter(0)],
-            inputs: vec![option_of(generic(0), i)],
+            inputs: vec![option_of(generic(0), interner)],
             output: generic(0),
         }
     },
     UnwrapOk => {
-        |i: &mut GenericTypeInterner| FunctionSignature {
+        |interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![generic_parameter(0), generic_parameter(1)],
-            inputs: vec![result_of(generic(0), generic(1), i)],
+            inputs: vec![result_of(generic(0), generic(1), interner)],
             output: generic(0),
         }
     },
     UnwrapErr => {
-        |i: &mut GenericTypeInterner| FunctionSignature {
+        |interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![generic_parameter(0), generic_parameter(1)],
-            inputs: vec![result_of(generic(0), generic(1), i)],
+            inputs: vec![result_of(generic(0), generic(1), interner)],
             output: generic(1),
         }
     },
@@ -496,45 +494,45 @@ define_function_registry!(
     pub const SPECIAL_FUNCTIONS_REGISTRY;
 
     ReadGlobalMemory => {
-        |i: &mut GenericTypeInterner| FunctionSignature {
+        |interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![generic_parameter(0)],
             inputs: vec![primitive(PrimitiveType::String), primitive(PrimitiveType::String)],
-            output: result_of(generic(0), primitive(PrimitiveType::String), i),
+            output: result_of(generic(0), primitive(PrimitiveType::String), interner),
         }
     },
     WriteGlobalMemory => {
-        |i: &mut GenericTypeInterner| FunctionSignature {
+        |interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![generic_parameter(0)],
             inputs: vec![primitive(PrimitiveType::String), primitive(PrimitiveType::String), generic(0)],
-            output: result_of(primitive(PrimitiveType::Unit), primitive(PrimitiveType::String), i),
+            output: result_of(primitive(PrimitiveType::Unit), primitive(PrimitiveType::String), interner),
         }
     },
     GetInstructionPosition => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![],
             output: primitive(PrimitiveType::Integer),
         }
     },
     GetModificationNamespaceList => {
-        |i: &mut GenericTypeInterner| FunctionSignature {
+        |interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![],
             inputs: vec![],
-            output: vector_of(primitive(PrimitiveType::String), i),
+            output: vector_of(primitive(PrimitiveType::String), interner),
         }
     },
     GetInputSlot => {
-        |_i: &mut GenericTypeInterner| FunctionSignature {
+        |_interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![generic_parameter(0)],
             inputs: vec![primitive(PrimitiveType::Integer)],
             output: generic(0),
         }
     },
     WriteOutputSlot => {
-        |i: &mut GenericTypeInterner| FunctionSignature {
+        |interner: &mut GenericTypeInterner| FunctionSignature {
             generics: vec![generic_parameter(0)],
             inputs: vec![primitive(PrimitiveType::Integer), generic(0)],
-            output: result_of(primitive(PrimitiveType::Unit), primitive(PrimitiveType::String), i),
+            output: result_of(primitive(PrimitiveType::Unit), primitive(PrimitiveType::String), interner),
         }
     },
 );

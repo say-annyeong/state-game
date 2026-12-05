@@ -24,7 +24,7 @@ use crate::runtime_task::{
         ConcreteType, ConcreteTypeInterner, GenericTypeInterner, PrimitiveType, TypeExpression,
     },
     verifier::{
-        signature::{resolve_signature, BuiltinFunction},
+        signature::{BuiltinFunction, resolve_signature},
         virtual_machine_instruction_metadata::ConcreteFunctionMetadata,
     },
 };
@@ -203,11 +203,11 @@ impl InstructionVerifier {
                         BuiltinFunction::Function(*function_name),
                         &mut temporary_interner,
                     )
-                        .unwrap_or_else(|| FunctionSignature {
-                            generics: vec![],
-                            inputs: vec![],
-                            output: TypeExpression::Primitive(PrimitiveType::Unit),
-                        });
+                    .unwrap_or_else(|| FunctionSignature {
+                        generics: vec![],
+                        inputs: vec![],
+                        output: TypeExpression::Primitive(PrimitiveType::Unit),
+                    });
                     self.verify_generic_count(
                         instruction_pointer,
                         signature.generics.len(),
@@ -225,9 +225,9 @@ impl InstructionVerifier {
                         &temporary_interner,
                         errors,
                     );
-                    if let Some(out_ty) = metadata.slot_types.get(*output as usize) {
+                    if let Some(output_type) = metadata.slot_types.get(*output as usize) {
                         if !self.type_compatible(
-                            out_ty,
+                            output_type,
                             &signature.output,
                             &signature.generics,
                             generic_arguments,
@@ -237,7 +237,7 @@ impl InstructionVerifier {
                                 instruction_pointer: instruction_pointer,
                                 slot: *output,
                                 expected: signature.output.clone(),
-                                found: out_ty.clone(),
+                                found: output_type.clone(),
                             });
                         }
                         self.write_slot(
@@ -245,7 +245,7 @@ impl InstructionVerifier {
                             &mut initialized,
                             instruction_pointer,
                             *output,
-                            out_ty,
+                            output_type,
                             errors,
                         );
                     } else {
@@ -263,11 +263,11 @@ impl InstructionVerifier {
                         BuiltinFunction::Special(*function_name),
                         &mut temporary_interner,
                     )
-                        .unwrap_or_else(|| FunctionSignature {
-                            generics: vec![],
-                            inputs: vec![],
-                            output: TypeExpression::Primitive(PrimitiveType::Unit),
-                        });
+                    .unwrap_or_else(|| FunctionSignature {
+                        generics: vec![],
+                        inputs: vec![],
+                        output: TypeExpression::Primitive(PrimitiveType::Unit),
+                    });
                     self.verify_generic_count(
                         instruction_pointer,
                         signature.generics.len(),
@@ -285,9 +285,9 @@ impl InstructionVerifier {
                         &temporary_interner,
                         errors,
                     );
-                    if let Some(out_ty) = metadata.slot_types.get(*output as usize) {
+                    if let Some(output_type) = metadata.slot_types.get(*output as usize) {
                         if !self.type_compatible(
-                            out_ty,
+                            output_type,
                             &signature.output,
                             &signature.generics,
                             generic_arguments,
@@ -297,7 +297,7 @@ impl InstructionVerifier {
                                 instruction_pointer: instruction_pointer,
                                 slot: *output,
                                 expected: signature.output.clone(),
-                                found: out_ty.clone(),
+                                found: output_type.clone(),
                             });
                         }
                         self.write_slot(
@@ -305,7 +305,7 @@ impl InstructionVerifier {
                             &mut initialized,
                             instruction_pointer,
                             *output,
-                            out_ty,
+                            output_type,
                             errors,
                         );
                     } else {
@@ -435,11 +435,11 @@ impl InstructionVerifier {
 
     fn find_function(
         &self,
-        id: FunctionIdentifier,
+        function_identifier: FunctionIdentifier,
     ) -> Option<(&ConcreteFunctionMetadata, &[ConcreteInstruction])> {
         self.functions
             .iter()
-            .find(|(metadata, _)| metadata.function_identifier == id)
+            .find(|(metadata, _)| metadata.function_identifier == function_identifier)
             .map(|(metadata, body)| (metadata, body.as_ref()))
     }
 
@@ -479,7 +479,7 @@ impl InstructionVerifier {
             });
             return;
         }
-        for (slot, expected_ty) in inputs.iter().zip(expected) {
+        for (slot, expected_type) in inputs.iter().zip(expected) {
             let Some(found) = metadata.slot_types.get(*slot as usize) else {
                 self.bad_slot(metadata, instruction_pointer, *slot, errors);
                 continue;
@@ -491,7 +491,7 @@ impl InstructionVerifier {
                 });
             } else if !self.type_compatible(
                 found,
-                expected_ty,
+                expected_type,
                 generics,
                 arguments,
                 generic_interner,
@@ -499,7 +499,7 @@ impl InstructionVerifier {
                 errors.push(VerifyError::SignatureTypeMismatch {
                     instruction_pointer: instruction_pointer,
                     slot: *slot,
-                    expected: expected_ty.clone(),
+                    expected: expected_type.clone(),
                     found: found.clone(),
                 });
             }
@@ -587,63 +587,104 @@ impl InstructionVerifier {
         generic_interner: &GenericTypeInterner,
     ) -> bool {
         match expected {
-            TypeExpression::Generic(id) => generics
+            TypeExpression::Generic(generic_identifier) => generics
                 .iter()
-                .position(|generic_parameter| &generic_parameter.id == id)
+                .position(|generic_parameter| &generic_parameter.identifier == generic_identifier)
                 .and_then(|position| arguments.get(position))
                 .is_some_and(|argument| found == argument),
             TypeExpression::Primitive(p) => {
                 matches!(found, ConcreteType::Primitive(f) if f == p)
             }
-            TypeExpression::Vector(inner_gid) => {
-                let ConcreteType::Vector(inner_ngid) = found else {
+            TypeExpression::Vector(inner_generic_type_identifier) => {
+                let ConcreteType::Vector(inner_non_generic_type_identifier) = found else {
                     return false;
                 };
-                let Some(inner_ct) = self.concrete_interner.get(*inner_ngid) else {
+                let Some(inner_concrete_type) = self
+                    .concrete_interner
+                    .get(*inner_non_generic_type_identifier)
+                else {
                     return false;
                 };
-                let Some(inner_te) = generic_interner.get(*inner_gid) else {
+                let Some(inner_type_expression) =
+                    generic_interner.get(*inner_generic_type_identifier)
+                else {
                     return false;
                 };
-                self.type_compatible(inner_ct, inner_te, generics, arguments, generic_interner)
+                self.type_compatible(
+                    inner_concrete_type,
+                    inner_type_expression,
+                    generics,
+                    arguments,
+                    generic_interner,
+                )
             }
-            TypeExpression::Option(inner_gid) => {
-                let ConcreteType::Option(inner_ngid) = found else {
+            TypeExpression::Option(inner_generic_type_identifier) => {
+                let ConcreteType::Option(inner_non_generic_type_identifier) = found else {
                     return false;
                 };
-                let Some(inner_ct) = self.concrete_interner.get(*inner_ngid) else {
+                let Some(inner_concrete_type) = self
+                    .concrete_interner
+                    .get(*inner_non_generic_type_identifier)
+                else {
                     return false;
                 };
-                let Some(inner_te) = generic_interner.get(*inner_gid) else {
+                let Some(inner_type_expression) =
+                    generic_interner.get(*inner_generic_type_identifier)
+                else {
                     return false;
                 };
-                self.type_compatible(inner_ct, inner_te, generics, arguments, generic_interner)
+                self.type_compatible(
+                    inner_concrete_type,
+                    inner_type_expression,
+                    generics,
+                    arguments,
+                    generic_interner,
+                )
             }
             TypeExpression::Result {
-                ok: ok_gid,
-                err: err_gid,
+                ok: ok_generic_type_identifier,
+                error: error_generic_type_identifier,
             } => {
                 let ConcreteType::Result {
-                    ok: ok_ngid,
-                    err: err_ngid,
+                    ok: ok_non_generic_type_identifier,
+                    error: error_non_generic_type_identifier,
                 } = found
                 else {
                     return false;
                 };
-                let Some(ok_ct) = self.concrete_interner.get(*ok_ngid) else {
+                let Some(ok_concrete_type) =
+                    self.concrete_interner.get(*ok_non_generic_type_identifier)
+                else {
                     return false;
                 };
-                let Some(err_ct) = self.concrete_interner.get(*err_ngid) else {
+                let Some(error_concrete_type) = self
+                    .concrete_interner
+                    .get(*error_non_generic_type_identifier)
+                else {
                     return false;
                 };
-                let Some(ok_te) = generic_interner.get(*ok_gid) else {
+                let Some(ok_type_expression) = generic_interner.get(*ok_generic_type_identifier)
+                else {
                     return false;
                 };
-                let Some(err_te) = generic_interner.get(*err_gid) else {
+                let Some(error_type_expression) =
+                    generic_interner.get(*error_generic_type_identifier)
+                else {
                     return false;
                 };
-                self.type_compatible(ok_ct, ok_te, generics, arguments, generic_interner)
-                    && self.type_compatible(err_ct, err_te, generics, arguments, generic_interner)
+                self.type_compatible(
+                    ok_concrete_type,
+                    ok_type_expression,
+                    generics,
+                    arguments,
+                    generic_interner,
+                ) && self.type_compatible(
+                    error_concrete_type,
+                    error_type_expression,
+                    generics,
+                    arguments,
+                    generic_interner,
+                )
             }
         }
     }
@@ -656,7 +697,7 @@ fn literal_matches_type(literal: &Literal, primitive_type: &PrimitiveType) -> bo
             | (Literal::Integer(_), PrimitiveType::Integer)
             | (Literal::Float(_), PrimitiveType::Float)
             | (Literal::Boolean(_), PrimitiveType::Boolean)
-            | (Literal::Char(_), PrimitiveType::Char)
+            | (Literal::Character(_), PrimitiveType::Character)
             | (Literal::String(_), PrimitiveType::String)
     )
 }

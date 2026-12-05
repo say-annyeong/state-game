@@ -276,8 +276,8 @@ impl<T: ?Sized, const COUNT: usize> NodeArray<T, COUNT> {
     }
 
     #[inline(always)]
-    pub fn truncate(&mut self, len: usize) {
-        while self.length > len {
+    pub fn truncate(&mut self, length: usize) {
+        while self.length > length {
             self.length -= 1;
 
             unsafe {
@@ -303,9 +303,9 @@ impl<T: ?Sized, const COUNT: usize> Clone for NodeArray<T, COUNT> {
 
 impl<T: ?Sized, const COUNT: usize> Drop for NodeArray<T, COUNT> {
     fn drop(&mut self) {
-        for i in 0..self.length {
+        for index in 0..self.length {
             unsafe {
-                self.data[i].assume_init_drop();
+                self.data[index].assume_init_drop();
             }
         }
     }
@@ -415,7 +415,7 @@ impl<T: ?Sized, const COUNT: usize> BranchNode<T, COUNT> {
     }
 
     #[inline(always)]
-    pub fn max_capacity(&self) -> usize {
+    pub fn maximum_capacity(&self) -> usize {
         self.child_span() * COUNT
     }
 }

@@ -76,29 +76,18 @@ pub enum TrapReason {
     /// Integer division or modulo by zero.
     DivisionByZero,
     /// Vector or input-slot index out of bounds.
-    IndexOutOfBounds {
-        index: i64,
-        length: usize,
-    },
-    /// `StringGetChar` index out of bounds.
-    StringIndexOutOfBounds {
-        index: i64,
-        length: usize,
-    },
+    IndexOutOfBounds { index: i64, length: usize },
+    /// `StringGetCharacter` index out of bounds.
+    StringIndexOutOfBounds { index: i64, length: usize },
     /// Attempted to read a slot that still holds `RuntimeValue::Uninitialized`.
     ///
     /// # Intent
     /// Because the verifier intentionally omits CFG path-merging for uninitialized
     /// branches, runtime reads guard against `Uninitialized` with this trap instead
     /// of panicking.
-    UninitializedSlotTrap {
-        slot: Slot,
-    },
+    UninitializedSlotTrap { slot: Slot },
     /// Task exceeded its per-run instruction step budget.
-    InstructionBudgetExceeded {
-        executed: u64,
-        limit: u64,
-    },
+    InstructionBudgetExceeded { executed: u64, limit: u64 },
     /// Execution exceeded the configured tick wall-clock budget.
     TimeBudgetExceeded,
     /// Execution exceeded the configured memory budget.
@@ -108,7 +97,7 @@ pub enum TrapReason {
     },
     /// A child task trapped while this task was waiting for its return.
     ChildTaskTrapped {
-        callee_id: RuntimeTaskIdentifier,
+        callee_identifier: RuntimeTaskIdentifier,
         cause: Box<RuntimeTaskTrap>,
     },
     /// Indicates an invariant violated that the verifier or scheduler was assumed

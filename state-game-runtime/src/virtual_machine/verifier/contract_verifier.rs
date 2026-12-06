@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use crate::virtual_machine::{
+use super::super::{
     instruction::{
         ConcreteInstruction, FunctionIdentifier, FunctionSignature, Instruction, Literal, Slot,
     },
@@ -29,7 +29,7 @@ use crate::virtual_machine::{
 
 /// Structured contract and type-checking diagnostics produced by [`ContractVerifier::verify`].
 #[derive(Debug, PartialEq, Eq, Clone)]
-pub enum VerifyError {
+pub(crate) enum VerifyError {
     UnboundSlot {
         instruction_pointer: usize,
         slot: Slot,
@@ -97,7 +97,7 @@ pub enum VerifyError {
 ///   one or more [`VerifyError`] entries.
 /// - `write_slot` marks destination slots initialized even after recording a
 ///   `TypeMismatch` so subsequent instructions can still be validated in one pass.
-pub struct ContractVerifier {
+pub(super) struct ContractVerifier {
     functions: Arc<[(ConcreteFunctionMetadata, Arc<[ConcreteInstruction]>)]>,
     /// Shared interner used to resolve nested [`TypeExpression`] IDs.
     generic_interner: GenericTypeInterner,
@@ -107,7 +107,7 @@ pub struct ContractVerifier {
 
 impl ContractVerifier {
     /// Creates a [`ContractVerifier`] over lowered `functions` and their type interners.
-    pub fn new(
+    pub(super) fn new(
         functions: Arc<[(ConcreteFunctionMetadata, Arc<[ConcreteInstruction]>)]>,
         generic_interner: GenericTypeInterner,
         concrete_interner: ConcreteTypeInterner,
@@ -120,7 +120,7 @@ impl ContractVerifier {
     }
 
     /// Checks every function body against its concrete metadata and returns all errors.
-    pub fn verify(&self) -> Vec<VerifyError> {
+    pub(super) fn verify(&self) -> Vec<VerifyError> {
         let mut errors = Vec::new();
         for (metadata, instructions) in self.functions.iter() {
             self.verify_function(metadata, instructions, &mut errors);

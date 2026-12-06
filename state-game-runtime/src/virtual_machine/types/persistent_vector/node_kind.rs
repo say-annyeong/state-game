@@ -10,13 +10,13 @@ use super::Node;
 /// - Access to slots outside `0..length` is not allowed unless through
 ///   initialization APIs.
 pub(super) struct NodeArray<T: ?Sized, const COUNT: usize> {
-    pub data: [MaybeUninit<Arc<T>>; COUNT],
-    pub length: usize,
+    pub(super) data: [MaybeUninit<Arc<T>>; COUNT],
+    pub(super) length: usize,
 }
 
 impl<T: ?Sized, const COUNT: usize> NodeArray<T, COUNT> {
     #[inline(always)]
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             data: unsafe { MaybeUninit::uninit().assume_init() },
             length: 0,
@@ -24,7 +24,7 @@ impl<T: ?Sized, const COUNT: usize> NodeArray<T, COUNT> {
     }
 
     #[inline(always)]
-    pub fn length(&self) -> usize {
+    pub(super) fn length(&self) -> usize {
         self.length
     }
 
@@ -39,12 +39,12 @@ impl<T: ?Sized, const COUNT: usize> NodeArray<T, COUNT> {
     /// Calling this function when the array is empty or the first slot is
     /// uninitialized results in undefined behavior.
     #[inline(always)]
-    pub unsafe fn first_unchecked(&self) -> &Arc<T> {
+    pub(super) unsafe fn first_unchecked(&self) -> &Arc<T> {
         unsafe { self.data[0].assume_init_ref() }
     }
 
     #[inline(always)]
-    pub fn first(&self) -> Option<&Arc<T>> {
+    pub(super) fn first(&self) -> Option<&Arc<T>> {
         if self.length == 0 {
             return None;
         }
@@ -63,11 +63,11 @@ impl<T: ?Sized, const COUNT: usize> NodeArray<T, COUNT> {
     /// Calling this function when the array is empty or the first slot is
     /// uninitialized results in undefined behavior.
     #[inline(always)]
-    pub unsafe fn first_mut_unchecked(&mut self) -> &mut Arc<T> {
+    pub(super) unsafe fn first_mut_unchecked(&mut self) -> &mut Arc<T> {
         unsafe { self.data[0].assume_init_mut() }
     }
 
-    pub fn first_mut(&mut self) -> Option<&mut Arc<T>> {
+    pub(super) fn first_mut(&mut self) -> Option<&mut Arc<T>> {
         if self.length == 0 {
             return None;
         }
@@ -86,12 +86,12 @@ impl<T: ?Sized, const COUNT: usize> NodeArray<T, COUNT> {
     /// Calling this function when the array is empty or when the last slot is
     /// uninitialized results in undefined behavior.
     #[inline(always)]
-    pub unsafe fn last_unchecked(&self) -> &Arc<T> {
+    pub(super) unsafe fn last_unchecked(&self) -> &Arc<T> {
         unsafe { self.data[self.length - 1].assume_init_ref() }
     }
 
     #[inline(always)]
-    pub fn last(&self) -> Option<&Arc<T>> {
+    pub(super) fn last(&self) -> Option<&Arc<T>> {
         if self.length == 0 {
             return None;
         }
@@ -110,12 +110,12 @@ impl<T: ?Sized, const COUNT: usize> NodeArray<T, COUNT> {
     /// Calling this function when the array is empty or when the last slot is
     /// uninitialized results in undefined behavior.
     #[inline(always)]
-    pub unsafe fn last_mut_unchecked(&mut self) -> &mut Arc<T> {
+    pub(super) unsafe fn last_mut_unchecked(&mut self) -> &mut Arc<T> {
         unsafe { self.data[self.length - 1].assume_init_mut() }
     }
 
     #[inline(always)]
-    pub fn last_mut(&mut self) -> Option<&mut Arc<T>> {
+    pub(super) fn last_mut(&mut self) -> Option<&mut Arc<T>> {
         if self.length == 0 {
             return None;
         }
@@ -134,12 +134,12 @@ impl<T: ?Sized, const COUNT: usize> NodeArray<T, COUNT> {
     /// Calling this function with an invalid index or an uninitialized slot
     /// results in undefined behavior.
     #[inline(always)]
-    pub unsafe fn get_unchecked(&self, index: usize) -> &Arc<T> {
+    pub(super) unsafe fn get_unchecked(&self, index: usize) -> &Arc<T> {
         unsafe { self.data[index].assume_init_ref() }
     }
 
     #[inline(always)]
-    pub fn get(&self, index: usize) -> Option<&Arc<T>> {
+    pub(super) fn get(&self, index: usize) -> Option<&Arc<T>> {
         if index >= self.length {
             return None;
         }
@@ -158,12 +158,12 @@ impl<T: ?Sized, const COUNT: usize> NodeArray<T, COUNT> {
     /// Calling this function with an invalid index or an uninitialized slot
     /// results in undefined behavior.
     #[inline(always)]
-    pub unsafe fn get_mut_unchecked(&mut self, index: usize) -> &mut Arc<T> {
+    pub(super) unsafe fn get_mut_unchecked(&mut self, index: usize) -> &mut Arc<T> {
         unsafe { self.data[index].assume_init_mut() }
     }
 
     #[inline(always)]
-    pub fn get_mut(&mut self, index: usize) -> Option<&mut Arc<T>> {
+    pub(super) fn get_mut(&mut self, index: usize) -> Option<&mut Arc<T>> {
         if index >= self.length {
             return None;
         }
@@ -181,7 +181,7 @@ impl<T: ?Sized, const COUNT: usize> NodeArray<T, COUNT> {
     /// replaces it with `value`. Calling this function on an uninitialized slot
     /// results in undefined behavior.
     #[inline(always)]
-    pub unsafe fn replace_unchecked(&mut self, index: usize, value: Arc<T>) -> Arc<T> {
+    pub(super) unsafe fn replace_unchecked(&mut self, index: usize, value: Arc<T>) -> Arc<T> {
         let old = unsafe { self.data[index].assume_init_read() };
 
         self.data[index].write(value);
@@ -190,7 +190,7 @@ impl<T: ?Sized, const COUNT: usize> NodeArray<T, COUNT> {
     }
 
     #[inline(always)]
-    pub fn replace(&mut self, index: usize, value: Arc<T>) -> Option<Arc<T>> {
+    pub(super) fn replace(&mut self, index: usize, value: Arc<T>) -> Option<Arc<T>> {
         if index >= self.length {
             return None;
         }
@@ -209,14 +209,14 @@ impl<T: ?Sized, const COUNT: usize> NodeArray<T, COUNT> {
     /// Calling this function when the array is empty or the last slot is
     /// uninitialized results in undefined behavior.
     #[inline(always)]
-    pub unsafe fn pop_unchecked(&mut self) -> Arc<T> {
+    pub(super) unsafe fn pop_unchecked(&mut self) -> Arc<T> {
         self.length -= 1;
 
         unsafe { self.data[self.length].assume_init_read() }
     }
 
     #[inline(always)]
-    pub fn pop(&mut self) -> Option<Arc<T>> {
+    pub(super) fn pop(&mut self) -> Option<Arc<T>> {
         if self.length == 0 {
             return None;
         }
@@ -236,13 +236,13 @@ impl<T: ?Sized, const COUNT: usize> NodeArray<T, COUNT> {
     /// Calling this function when the array is full results in writing beyond
     /// the valid storage range and causes undefined behavior.
     #[inline(always)]
-    pub unsafe fn push_unchecked(&mut self, value: Arc<T>) {
+    pub(super) unsafe fn push_unchecked(&mut self, value: Arc<T>) {
         self.data[self.length].write(value);
         self.length += 1;
     }
 
     #[inline(always)]
-    pub fn push(&mut self, value: Arc<T>) -> bool {
+    pub(super) fn push(&mut self, value: Arc<T>) -> bool {
         if self.length == COUNT {
             return false;
         }
@@ -252,19 +252,19 @@ impl<T: ?Sized, const COUNT: usize> NodeArray<T, COUNT> {
     }
 
     #[inline(always)]
-    pub fn as_slice(&self) -> &[Arc<T>] {
+    pub(super) fn as_slice(&self) -> &[Arc<T>] {
         unsafe { std::slice::from_raw_parts(self.data.as_ptr() as *const Arc<T>, self.length) }
     }
 
     #[inline(always)]
-    pub fn as_mut_slice(&mut self) -> &mut [Arc<T>] {
+    pub(super) fn as_mut_slice(&mut self) -> &mut [Arc<T>] {
         unsafe {
             std::slice::from_raw_parts_mut(self.data.as_mut_ptr() as *mut Arc<T>, self.length)
         }
     }
 
     #[inline(always)]
-    pub fn validate(&self) -> Result<(), String> {
+    pub(super) fn validate(&self) -> Result<(), String> {
         if self.length > COUNT {
             return Err(format!(
                 "length must be in the range 0..={COUNT}, got {}",
@@ -276,7 +276,7 @@ impl<T: ?Sized, const COUNT: usize> NodeArray<T, COUNT> {
     }
 
     #[inline(always)]
-    pub fn truncate(&mut self, length: usize) {
+    pub(super) fn truncate(&mut self, length: usize) {
         while self.length > length {
             self.length -= 1;
 
@@ -319,8 +319,8 @@ impl<T: ?Sized, const COUNT: usize> Drop for NodeArray<T, COUNT> {
 /// - No gaps exist.
 /// - All children except the last are full.
 pub(super) struct BranchNode<T: ?Sized, const COUNT: usize> {
-    pub children: NodeArray<Node<T, COUNT>, COUNT>,
-    pub level: usize,
+    pub(super) children: NodeArray<Node<T, COUNT>, COUNT>,
+    pub(super) level: usize,
 }
 
 /// LeafNode invariants:
@@ -329,12 +329,12 @@ pub(super) struct BranchNode<T: ?Sized, const COUNT: usize> {
 /// - All stored values are initialized.
 /// - No gaps exist.
 pub(super) struct LeafNode<T: ?Sized, const COUNT: usize> {
-    pub values: NodeArray<T, COUNT>,
+    pub(super) values: NodeArray<T, COUNT>,
 }
 
 impl<T: ?Sized, const COUNT: usize> BranchNode<T, COUNT> {
     #[inline(always)]
-    pub fn new(children: NodeArray<Node<T, COUNT>, COUNT>, level: usize) -> Option<Self> {
+    pub(super) fn new(children: NodeArray<Node<T, COUNT>, COUNT>, level: usize) -> Option<Self> {
         let new = Self::new_raw(children, level);
         new.validate().ok()?;
         Some(new)
@@ -357,16 +357,19 @@ impl<T: ?Sized, const COUNT: usize> BranchNode<T, COUNT> {
     /// satisfy its invariants and may cause undefined behavior when unchecked
     /// operations rely on those invariants.
     #[inline(always)]
-    pub unsafe fn new_unchecked(children: NodeArray<Node<T, COUNT>, COUNT>, level: usize) -> Self {
+    pub(super) unsafe fn new_unchecked(
+        children: NodeArray<Node<T, COUNT>, COUNT>,
+        level: usize,
+    ) -> Self {
         Self::new_raw(children, level)
     }
 
     #[inline(always)]
-    pub fn new_raw(children: NodeArray<Node<T, COUNT>, COUNT>, level: usize) -> Self {
+    pub(super) fn new_raw(children: NodeArray<Node<T, COUNT>, COUNT>, level: usize) -> Self {
         Self { children, level }
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    pub(super) fn validate(&self) -> Result<(), String> {
         if self.level == 0 {
             return Err("branch node level must be greater than 0".to_string());
         }
@@ -395,27 +398,27 @@ impl<T: ?Sized, const COUNT: usize> BranchNode<T, COUNT> {
     }
 
     #[inline(always)]
-    pub fn push_child(&mut self, child: Arc<Node<T, COUNT>>) {
+    pub(super) fn push_child(&mut self, child: Arc<Node<T, COUNT>>) {
         self.children.push(child);
     }
 
     #[inline(always)]
-    pub fn get(&self, index: usize) -> Option<&Arc<Node<T, { COUNT }>>> {
+    pub(super) fn get(&self, index: usize) -> Option<&Arc<Node<T, { COUNT }>>> {
         self.children.get(index)
     }
 
     #[inline(always)]
-    pub fn child_span(&self) -> usize {
+    pub(super) fn child_span(&self) -> usize {
         COUNT.pow((self.level) as u32)
     }
 
     #[inline(always)]
-    pub fn span(&self) -> usize {
+    pub(super) fn span(&self) -> usize {
         self.child_span() * self.children.length
     }
 
     #[inline(always)]
-    pub fn maximum_capacity(&self) -> usize {
+    pub(super) fn maximum_capacity(&self) -> usize {
         self.child_span() * COUNT
     }
 }
@@ -425,7 +428,7 @@ impl<T: ?Sized, const COUNT: usize> LeafNode<T, COUNT> {
     const CHILD_SPAN: usize = 1;
 
     #[inline(always)]
-    pub fn new(values: NodeArray<T, COUNT>) -> Option<Self> {
+    pub(super) fn new(values: NodeArray<T, COUNT>) -> Option<Self> {
         let new = Self::new_raw(values);
         new.validate().ok()?;
         Some(new)
@@ -447,17 +450,17 @@ impl<T: ?Sized, const COUNT: usize> LeafNode<T, COUNT> {
     /// Violating these requirements may result in undefined behavior when the node
     /// is accessed through methods that assume a valid leaf node.
     #[inline(always)]
-    pub unsafe fn new_unchecked(values: NodeArray<T, COUNT>) -> Self {
+    pub(super) unsafe fn new_unchecked(values: NodeArray<T, COUNT>) -> Self {
         Self::new_raw(values)
     }
 
     #[inline(always)]
-    pub fn new_raw(values: NodeArray<T, COUNT>) -> Self {
+    pub(super) fn new_raw(values: NodeArray<T, COUNT>) -> Self {
         Self { values }
     }
 
     #[inline(always)]
-    pub fn validate(&self) -> Result<(), String> {
+    pub(super) fn validate(&self) -> Result<(), String> {
         self.values.validate()?;
 
         if self.values.length() == 0 {
@@ -468,12 +471,12 @@ impl<T: ?Sized, const COUNT: usize> LeafNode<T, COUNT> {
     }
 
     #[inline(always)]
-    pub fn get(&self, index: usize) -> Option<&Arc<T>> {
+    pub(super) fn get(&self, index: usize) -> Option<&Arc<T>> {
         self.values.get(index)
     }
 
     #[inline(always)]
-    pub fn span(&self) -> usize {
+    pub(super) fn span(&self) -> usize {
         self.values.length
     }
 }

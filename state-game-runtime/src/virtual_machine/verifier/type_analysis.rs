@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use crate::virtual_machine::{
+use super::super::{
     instruction::{ConcreteInstruction, ExpressionInstruction},
     types::{ConcreteTypeInterner, GenericTypeInterner},
     verifier::{
@@ -24,7 +24,7 @@ use crate::virtual_machine::{
 
 /// Verified or lowered program table pairing concrete function metadata with
 /// its instruction slice.
-pub type ConcreteProgram = Arc<[(ConcreteFunctionMetadata, Arc<[ConcreteInstruction]>)]>;
+pub(super) type ConcreteProgram = Arc<[(ConcreteFunctionMetadata, Arc<[ConcreteInstruction]>)]>;
 
 /// Lowered program bundled with the interners required to interpret nested types.
 ///
@@ -32,10 +32,10 @@ pub type ConcreteProgram = Arc<[(ConcreteFunctionMetadata, Arc<[ConcreteInstruct
 /// - Only programs returned via `Ok(AnalyzedProgram)` from [`analyze`] have passed
 ///   both type inference and contract verification with zero errors.
 #[derive(Clone, Debug)]
-pub struct AnalyzedProgram {
-    pub functions: ConcreteProgram,
-    pub generic_interner: GenericTypeInterner,
-    pub concrete_interner: ConcreteTypeInterner,
+pub(crate) struct AnalyzedProgram {
+    pub(crate) functions: ConcreteProgram,
+    pub(crate) generic_interner: GenericTypeInterner,
+    pub(crate) concrete_interner: ConcreteTypeInterner,
 }
 
 /// Failure payload pairing any partially lowered program with inference or contract diagnostics.
@@ -44,10 +44,10 @@ pub struct AnalyzedProgram {
 /// - Consumers must never schedule `program` when `inference_errors` or
 ///   `contract_errors` is non-empty.
 #[derive(Debug)]
-pub struct AnalysisFailure {
-    pub program: Option<AnalyzedProgram>,
-    pub inference_errors: Vec<InferenceError>,
-    pub contract_errors: Vec<VerifyError>,
+pub(crate) struct AnalysisFailure {
+    pub(crate) program: Option<AnalyzedProgram>,
+    pub(crate) inference_errors: Vec<InferenceError>,
+    pub(crate) contract_errors: Vec<VerifyError>,
 }
 
 /// Runs type inference/lowering followed by concrete contract verification.
@@ -59,7 +59,7 @@ pub struct AnalysisFailure {
 ///   if inference succeeds but contract verification reports violations.
 /// - Returns `Ok(AnalyzedProgram)` only when zero inference and zero contract
 ///   errors occur.
-pub fn analyze(
+pub(crate) fn analyze(
     expression_functions: &[(ExpressionFunctionMetadata, Arc<[ExpressionInstruction]>)],
     generic_interner: GenericTypeInterner,
 ) -> Result<AnalyzedProgram, AnalysisFailure> {

@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::virtual_machine::{
+use super::super::{
     instruction::{ConcreteInstruction, ExpressionInstruction, FunctionIdentifier, Instruction},
     types::{
         ConcreteType, ConcreteTypeInterner, GenericIdentifier, GenericTypeInterner, PrimitiveType,
@@ -34,7 +34,7 @@ type SlotMap = HashMap<u64, ConcreteType>;
 /// Structured inference errors reported when lowering fails to resolve a
 /// concrete type for a slot, input, or output.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum InferenceError {
+pub(crate) enum InferenceError {
     UnresolvedSlotType {
         function_identifier: FunctionIdentifier,
         slot: u64,
@@ -346,7 +346,7 @@ struct Variant {
 ///
 /// # Exclusions
 /// - Does not check CFG initialization paths or generic `Constraint` bounds.
-pub struct TypeInference<'a> {
+pub(super) struct TypeInference<'a> {
     expression_function_metadata:
         &'a [(ExpressionFunctionMetadata, Arc<[ExpressionInstruction]>)],
     generic_interner: GenericTypeInterner,
@@ -355,7 +355,7 @@ pub struct TypeInference<'a> {
 
 impl<'a> TypeInference<'a> {
     /// Creates a [`TypeInference`] pass initialized with an empty [`GenericTypeInterner`].
-    pub fn new(
+    pub(super) fn new(
         expression_function_metadata: &'a [(
             ExpressionFunctionMetadata,
             Arc<[ExpressionInstruction]>,
@@ -365,7 +365,7 @@ impl<'a> TypeInference<'a> {
     }
 
     /// Creates a [`TypeInference`] pass seeded with the caller's `generic_interner`.
-    pub fn with_interner(
+    pub(super) fn with_interner(
         expression_function_metadata: &'a [(
             ExpressionFunctionMetadata,
             Arc<[ExpressionInstruction]>,
@@ -384,7 +384,7 @@ impl<'a> TypeInference<'a> {
     /// # Contract
     /// - Validates that every declared slot, input, and output has a resolved
     ///   concrete type before building lowered outputs.
-    pub fn infer(
+    pub(super) fn infer(
         mut self,
     ) -> Result<
         (

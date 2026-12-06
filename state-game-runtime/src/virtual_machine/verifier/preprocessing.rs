@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::virtual_machine::{
+use super::super::{
     instruction::{ConcreteInstruction, ExpressionInstruction, FunctionIdentifier, Instruction},
     types::{
         ConcreteType, ConcreteTypeInterner, GenericIdentifier, GenericTypeInterner, PrimitiveType,
@@ -330,7 +330,7 @@ struct Variant {
 /// # Exclusions
 /// - Does not return structured inference errors; unresolved types default to
 ///   `PrimitiveType::Unit` for downstream verification.
-pub struct Preprocessing<'a> {
+pub(super) struct Preprocessing<'a> {
     expression_function_metadata:
         &'a [(ExpressionFunctionMetadata, Arc<[ExpressionInstruction]>)],
     generic_interner: GenericTypeInterner,
@@ -339,7 +339,7 @@ pub struct Preprocessing<'a> {
 
 impl<'a> Preprocessing<'a> {
     /// Creates a [`Preprocessing`] pass initialized with an empty [`GenericTypeInterner`].
-    pub fn new(
+    pub(super) fn new(
         expression_function_metadata: &'a [(
             ExpressionFunctionMetadata,
             Arc<[ExpressionInstruction]>,
@@ -349,7 +349,7 @@ impl<'a> Preprocessing<'a> {
     }
 
     /// Creates a [`Preprocessing`] pass seeded with the caller's `generic_interner`.
-    pub fn with_interner(
+    pub(super) fn with_interner(
         expression_function_metadata: &'a [(
             ExpressionFunctionMetadata,
             Arc<[ExpressionInstruction]>,
@@ -365,7 +365,7 @@ impl<'a> Preprocessing<'a> {
 
     /// Runs two-pass type inference and lowers all functions and instructions,
     /// returning the resulting concrete functions alongside the updated interners.
-    pub fn preprocess(
+    pub(super) fn preprocess(
         mut self,
     ) -> (
         Vec<(ConcreteFunctionMetadata, Arc<[ConcreteInstruction]>)>,

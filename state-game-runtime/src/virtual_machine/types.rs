@@ -11,15 +11,17 @@
 //! - [`RuntimeValue`] typed accessors assume static type verification succeeded
 //!   and panic via `unreachable!()` on type mismatches.
 
+pub mod persistent_vector;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::persistent_vector::PersistentVector;
-use crate::virtual_machine::instruction::InstructionTypeMaker;
+use self::persistent_vector::PersistentVector;
+use super::instruction::InstructionTypeMaker;
 
 /// Primitive scalar types supported directly by VM literals and instructions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum PrimitiveType {
+pub(super) enum PrimitiveType {
     Unit,
     Integer,
     Float,
@@ -30,15 +32,15 @@ pub enum PrimitiveType {
 
 /// Formal generic parameter identifier used in [`TypeExpression::Generic`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct GenericIdentifier(pub u64);
+pub(super) struct GenericIdentifier(pub(super) u64);
 
 /// Interner-local identifier for a [`TypeExpression`] node that may contain generics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct GenericTypeIdentifier(pub u64);
+pub(super) struct GenericTypeIdentifier(pub(super) u64);
 
 /// Interner-local identifier for a fully concrete [`ConcreteType`] node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct NonGenericTypeIdentifier(pub u64);
+pub(super) struct NonGenericTypeIdentifier(pub(super) u64);
 
 /// Pre-lowering type expression that may reference generic parameters.
 ///
@@ -46,7 +48,7 @@ pub struct NonGenericTypeIdentifier(pub u64);
 /// - Nested compound types store [`GenericTypeIdentifier`] keys owned by a
 ///   [`GenericTypeInterner`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum TypeExpression {
+pub(super) enum TypeExpression {
     Primitive(PrimitiveType),
     Generic(GenericIdentifier),
     Vector(GenericTypeIdentifier),
@@ -63,7 +65,7 @@ pub enum TypeExpression {
 /// - Nested compound types store [`NonGenericTypeIdentifier`] keys owned by a
 ///   [`ConcreteTypeInterner`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum ConcreteType {
+pub(super) enum ConcreteType {
     Primitive(PrimitiveType),
     Vector(NonGenericTypeIdentifier),
     Option(NonGenericTypeIdentifier),
@@ -83,19 +85,19 @@ impl InstructionTypeMaker for ConcreteType {}
 /// - Assigned identifiers are dense indices into `types` and remain valid for the
 ///   lifetime of this interner instance (append-only; entries are never removed).
 #[derive(Debug, Default, Clone)]
-pub struct GenericTypeInterner {
+pub(super) struct GenericTypeInterner {
     types: Vec<TypeExpression>,
     map: HashMap<TypeExpression, GenericTypeIdentifier>,
 }
 
 impl GenericTypeInterner {
     /// Creates an empty [`GenericTypeInterner`].
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::default()
     }
 
     /// Interns `expression_type`, returning its existing or newly assigned identifier.
-    pub fn intern(&mut self, expression_type: TypeExpression) -> GenericTypeIdentifier {
+    pub(super) fn intern(&mut self, expression_type: TypeExpression) -> GenericTypeIdentifier {
         if let Some(identifier) = self.map.get(&expression_type) {
             return *identifier;
         }
@@ -106,7 +108,7 @@ impl GenericTypeInterner {
     }
 
     /// Looks up the [`TypeExpression`] associated with `identifier`, if present.
-    pub fn get(&self, identifier: GenericTypeIdentifier) -> Option<&TypeExpression> {
+    pub(super) fn get(&self, identifier: GenericTypeIdentifier) -> Option<&TypeExpression> {
         self.types.get(identifier.0 as usize)
     }
 }
@@ -116,19 +118,19 @@ impl GenericTypeInterner {
 /// # Contract
 /// - Assigned identifiers are dense append-only indices valid within this interner.
 #[derive(Debug, Default, Clone)]
-pub struct ConcreteTypeInterner {
+pub(super) struct ConcreteTypeInterner {
     types: Vec<ConcreteType>,
     map: HashMap<ConcreteType, NonGenericTypeIdentifier>,
 }
 
 impl ConcreteTypeInterner {
     /// Creates an empty [`ConcreteTypeInterner`].
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::default()
     }
 
     /// Interns `concrete_type`, returning its existing or newly assigned identifier.
-    pub fn intern(&mut self, concrete_type: ConcreteType) -> NonGenericTypeIdentifier {
+    pub(super) fn intern(&mut self, concrete_type: ConcreteType) -> NonGenericTypeIdentifier {
         if let Some(identifier) = self.map.get(&concrete_type) {
             return *identifier;
         }
@@ -139,7 +141,7 @@ impl ConcreteTypeInterner {
     }
 
     /// Looks up the [`ConcreteType`] associated with `identifier`, if present.
-    pub fn get(&self, identifier: NonGenericTypeIdentifier) -> Option<&ConcreteType> {
+    pub(super) fn get(&self, identifier: NonGenericTypeIdentifier) -> Option<&ConcreteType> {
         self.types.get(identifier.0 as usize)
     }
 }
@@ -150,7 +152,7 @@ impl ConcreteTypeInterner {
 /// # Assumptions
 /// - Nested identifiers in `concrete_type` belong to `concrete_interner`; dangling
 ///   identifiers fall back to `PrimitiveType::Unit`.
-pub fn concrete_to_expression(
+pub(super) fn concrete_to_expression(
     concrete_type: &ConcreteType,
     concrete_interner: &ConcreteTypeInterner,
     generic_interner: &mut GenericTypeInterner,
@@ -208,7 +210,7 @@ pub fn concrete_to_expression(
 /// # Exclusions
 /// - Non-type generic parameters (such as const or lifetime generics) are not modeled.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum GenericKind {
+pub(super) enum GenericKind {
     Type,
 }
 
@@ -217,16 +219,16 @@ pub enum GenericKind {
 /// # Exclusions
 /// - Trait/capability constraints are not yet enforced during inference or verification.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Constraint {
+pub(super) enum Constraint {
     None,
 }
 
 /// Formal generic parameter declaration in a built-in function signature.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct GenericParameter {
-    pub identifier: GenericIdentifier,
-    pub kind: GenericKind,
-    pub constraints: &'static [Constraint],
+pub(super) struct GenericParameter {
+    pub(super) identifier: GenericIdentifier,
+    pub(super) kind: GenericKind,
+    pub(super) constraints: &'static [Constraint],
 }
 
 /// Tagged dynamic value stored inside VM slots, input/output vectors, and global memory.
@@ -236,7 +238,7 @@ pub struct GenericParameter {
 /// - Compound values use immutable/shared handles (`Arc`, [`PersistentVector`])
 ///   so slot copies remain shallow.
 #[derive(Clone, Debug)]
-pub enum RuntimeValue {
+pub(super) enum RuntimeValue {
     Uninitialized,
 
     Unit,
@@ -260,7 +262,7 @@ impl RuntimeValue {
     /// - Static verification already established this value is `Integer` and
     ///   slot reads already filtered out `Uninitialized`. Panics via
     ///   `unreachable!()` otherwise.
-    pub fn integer(&self) -> &i64 {
+    pub(super) fn integer(&self) -> &i64 {
         let Self::Integer(integer) = self else {
             unreachable!()
         };
@@ -268,7 +270,7 @@ impl RuntimeValue {
     }
 
     /// Extracts the inner `f64` (assumes verified `Float`; panics otherwise).
-    pub fn float(&self) -> &f64 {
+    pub(super) fn float(&self) -> &f64 {
         let Self::Float(float) = self else {
             unreachable!()
         };
@@ -276,7 +278,7 @@ impl RuntimeValue {
     }
 
     /// Extracts the inner `bool` (assumes verified `Boolean`; panics otherwise).
-    pub fn boolean(&self) -> &bool {
+    pub(super) fn boolean(&self) -> &bool {
         let Self::Boolean(boolean) = self else {
             unreachable!()
         };
@@ -284,7 +286,7 @@ impl RuntimeValue {
     }
 
     /// Extracts the inner `char` (assumes verified `Character`; panics otherwise).
-    pub fn character(&self) -> &char {
+    pub(super) fn character(&self) -> &char {
         let Self::Character(character) = self else {
             unreachable!()
         };
@@ -292,7 +294,7 @@ impl RuntimeValue {
     }
 
     /// Extracts the inner `Arc<str>` (assumes verified `String`; panics otherwise).
-    pub fn string(&self) -> &Arc<str> {
+    pub(super) fn string(&self) -> &Arc<str> {
         let Self::String(string) = self else {
             unreachable!()
         };
@@ -300,7 +302,7 @@ impl RuntimeValue {
     }
 
     /// Extracts the inner `PersistentVector` (assumes verified `Vector`; panics otherwise).
-    pub fn vector(&self) -> &PersistentVector<Self> {
+    pub(super) fn vector(&self) -> &PersistentVector<Self> {
         let Self::Vector(vector) = self else {
             unreachable!()
         };
@@ -308,7 +310,7 @@ impl RuntimeValue {
     }
 
     /// Extracts the inner `Option` (assumes verified `Option`; panics otherwise).
-    pub fn option(&self) -> &Option<Arc<Self>> {
+    pub(super) fn option(&self) -> &Option<Arc<Self>> {
         let Self::Option(option) = self else {
             unreachable!()
         };
@@ -316,7 +318,7 @@ impl RuntimeValue {
     }
 
     /// Extracts the inner `Result` (assumes verified `Result`; panics otherwise).
-    pub fn result(&self) -> &Result<Arc<Self>, Arc<Self>> {
+    pub(super) fn result(&self) -> &Result<Arc<Self>, Arc<Self>> {
         let Self::Result(result) = self else {
             unreachable!()
         };

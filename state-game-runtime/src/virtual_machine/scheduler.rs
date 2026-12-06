@@ -19,7 +19,7 @@ use crossbeam_channel::bounded;
 use dashmap::DashMap;
 use state_game_core::{Identifier, Namespace};
 
-use crate::virtual_machine::{
+use super::{
     event::{RuntimeTaskEvent, RuntimeTaskTrap, RuntimeTaskYield, TrapReason},
     instruction::{ConcreteInstruction, FunctionIdentifier, RuntimeTaskIdentifier, Slot},
     runtime_task::RuntimeTask,
@@ -34,16 +34,16 @@ use crate::virtual_machine::{
 ///   currently enforced.
 /// - `maximum_tick_duration` uses checked timestamp arithmetic so `Duration::MAX`
 ///   disables the deadline without overflowing `Instant`.
-pub struct SchedulerOption {
+pub(super) struct SchedulerOption {
     /// Upper processor usage percentage target (`0..=100`).
     /// Reserved for future OS-level processor measurement; currently unenforced.
-    pub maximum_central_processing_unit_usage: u8,
+    pub(super) maximum_central_processing_unit_usage: u8,
     /// Approximate memory ceiling in megabytes across active tasks and global memory.
-    pub maximum_memory_usage: u64,
+    pub(super) maximum_memory_usage: u64,
     /// Maximum wall-clock duration allowed for a single tick (`Duration::MAX` = no limit).
-    pub maximum_tick_duration: Duration,
+    pub(super) maximum_tick_duration: Duration,
     /// Maximum instruction steps executed per `run_until_yield_with_budget` slice (`None` = unlimited).
-    pub maximum_instructions_per_run: Option<u64>,
+    pub(super) maximum_instructions_per_run: Option<u64>,
 }
 
 impl Default for SchedulerOption {
@@ -95,7 +95,7 @@ enum TaskState {
 ///   [`Scheduler::clear_completed`] is called.
 /// - Diagnostic events are buffered in a bounded (`4096`) channel and dropped
 ///   on overflow rather than blocking execution.
-pub struct Scheduler {
+pub(super) struct Scheduler {
     /// Verified function metadata and concrete instruction streams.
     functions: Vec<(ConcreteFunctionMetadata, Arc<[ConcreteInstruction]>)>,
 
@@ -124,7 +124,7 @@ pub struct Scheduler {
 impl Scheduler {
     /// Creates a new [`Scheduler`] backed by verified `functions`, shared
     /// `global_memory`, and permitted `modification_namespace_list`.
-    pub fn new(
+    pub(super) fn new(
         functions: Vec<(ConcreteFunctionMetadata, Arc<[ConcreteInstruction]>)>,
         global_memory: Arc<DashMap<(Namespace, Identifier), RuntimeValue>>,
         modification_namespace_list: Arc<[Namespace]>,
@@ -148,7 +148,7 @@ impl Scheduler {
     /// - Populates both `task.input_slots` (for `GetInputSlot`) and `task.slots[0..N]`
     ///   (for direct slot-0..N argument access).
     /// - Returns `None` if `function_identifier` is not registered in `functions`.
-    pub fn spawn(
+    pub(super) fn spawn(
         &mut self,
         function_identifier: FunctionIdentifier,
         input_slots: Vec<Arc<RuntimeValue>>,
@@ -183,7 +183,7 @@ impl Scheduler {
     /// `output_slots` directly as the new task's `input_slots`.
     ///
     /// Returns `None` if either `source_task_identifier` or `function_identifier` does not exist.
-    pub fn spawn_from_output(
+    pub(super) fn spawn_from_output(
         &mut self,
         function_identifier: FunctionIdentifier,
         source_task_identifier: RuntimeTaskIdentifier,
@@ -212,7 +212,7 @@ impl Scheduler {
     ///    or `maximum_memory_usage` is exceeded.
     ///
     /// Returns every `(task_identifier, trap)` recorded during this tick.
-    pub fn tick(
+    pub(super) fn tick(
         &mut self,
         option: SchedulerOption,
     ) -> Vec<(RuntimeTaskIdentifier, RuntimeTaskTrap)> {
@@ -364,14 +364,14 @@ impl Scheduler {
     }
 
     /// Returns `true` when every registered task is either `Finished` or `Trapped`.
-    pub fn is_idle(&self) -> bool {
+    pub(super) fn is_idle(&self) -> bool {
         self.states
             .values()
             .all(|state| matches!(state, TaskState::Finished | TaskState::Trapped(_)))
     }
 
     /// Returns an immutable slice of `task_identifier`'s local slots, if the task exists.
-    pub fn read_slots(
+    pub(super) fn read_slots(
         &self,
         task_identifier: RuntimeTaskIdentifier,
     ) -> Option<&[Arc<RuntimeValue>]> {
@@ -381,7 +381,7 @@ impl Scheduler {
     }
 
     /// Returns an immutable slice of `task_identifier`'s `output_slots`, if the task exists.
-    pub fn read_output_slots(
+    pub(super) fn read_output_slots(
         &self,
         task_identifier: RuntimeTaskIdentifier,
     ) -> Option<&[Arc<RuntimeValue>]> {
@@ -391,14 +391,14 @@ impl Scheduler {
     }
 
     /// Drains all currently buffered [`RuntimeTaskEvent`] records from the bounded log channel.
-    pub fn drain_logs(&self) -> Vec<RuntimeTaskEvent> {
+    pub(super) fn drain_logs(&self) -> Vec<RuntimeTaskEvent> {
         self._log_receiver.try_iter().collect()
     }
 
     /// Removes all `Finished` and `Trapped` tasks and their state entries from the scheduler.
     ///
     /// Callers must read any needed `read_slots` or `read_output_slots` before invoking this.
-    pub fn clear_completed(&mut self) {
+    pub(super) fn clear_completed(&mut self) {
         let completed_ids: Vec<RuntimeTaskIdentifier> = self
             .states
             .iter()

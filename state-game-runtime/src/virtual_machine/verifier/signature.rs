@@ -5,7 +5,7 @@
 //! resolve built-in signatures from the exact same `FUNCTION_REGISTRY` and
 //! `SPECIAL_FUNCTIONS_REGISTRY` definitions.
 
-use crate::virtual_machine::{
+use super::super::{
     instruction::{
         FUNCTION_REGISTRY, FunctionRegistry, FunctionSignature, Functions,
         SPECIAL_FUNCTIONS_REGISTRY, SpecialFunctions,
@@ -15,7 +15,7 @@ use crate::virtual_machine::{
 
 /// Identifies which built-in contract registry should be queried.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BuiltinFunction {
+pub(super) enum BuiltinFunction {
     Function(Functions),
     Special(SpecialFunctions),
 }
@@ -26,7 +26,7 @@ pub enum BuiltinFunction {
 /// - Callers must keep the `interner` passed here when inspecting compound types
 ///   in the returned [`FunctionSignature`].
 /// - Returns `None` only if the enum discriminant exceeds registry bounds.
-pub fn resolve_signature(
+pub(super) fn resolve_signature(
     function: BuiltinFunction,
     interner: &mut GenericTypeInterner,
 ) -> Option<FunctionSignature> {

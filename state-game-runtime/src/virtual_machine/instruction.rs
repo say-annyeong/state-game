@@ -10,25 +10,23 @@
 //!   must stay synchronized by variant order (via `#[repr(usize)]`) and type
 //!   contract with `RuntimeTask::dispatch` and `RuntimeTask::special_dispatch`.
 
-use crate::{
-    define_function_registry,
-    virtual_machine::types::{
-        ConcreteType, GenericIdentifier, GenericKind, GenericParameter, GenericTypeInterner,
-        PrimitiveType, TypeExpression,
-    },
+use super::types::{
+    ConcreteType, GenericIdentifier, GenericKind, GenericParameter, GenericTypeInterner,
+    PrimitiveType, TypeExpression,
 };
+use super::super::define_function_registry;
 
 /// Zero-based index into a task's contiguous local slot table.
-pub type Slot = u64;
+pub(super) type Slot = u64;
 /// Logical identifier of a user-defined function within a program.
-pub type FunctionIdentifier = u64;
+pub(super) type FunctionIdentifier = u64;
 /// Scheduler-assigned runtime execution context identifier.
-pub type RuntimeTaskIdentifier = u64;
+pub(super) type RuntimeTaskIdentifier = u64;
 
 /// Instruction stream parameterized by fully concrete [`ConcreteType`] arguments.
-pub type ConcreteInstruction = Instruction<ConcreteType>;
+pub(super) type ConcreteInstruction = Instruction<ConcreteType>;
 /// Pre-lowering instruction stream parameterized by [`TypeExpression`] arguments.
-pub type ExpressionInstruction = Instruction<TypeExpression>;
+pub(super) type ExpressionInstruction = Instruction<TypeExpression>;
 
 /// Sealed marker trait restricting [`Instruction`] type arguments to
 /// [`TypeExpression`] or [`ConcreteType`].
@@ -48,7 +46,7 @@ pub(super) trait InstructionTypeMaker {}
 ///   once verified.
 #[allow(private_bounds)]
 #[derive(Clone, Debug, PartialEq)]
-pub enum Instruction<Type: InstructionTypeMaker> {
+pub(super) enum Instruction<Type: InstructionTypeMaker> {
     /// Writes a primitive literal value into `slot`.
     Bind {
         slot: Slot,
@@ -105,7 +103,7 @@ pub enum Instruction<Type: InstructionTypeMaker> {
 
 /// Compile-time constant value embedded in [`Instruction::Bind`].
 #[derive(Clone, Debug, PartialEq)]
-pub enum Literal {
+pub(super) enum Literal {
     Unit,
     Integer(i64),
     Float(f64),
@@ -116,10 +114,10 @@ pub enum Literal {
 
 /// Formal generic and value type signature for a built-in function, constructed
 /// on demand against a caller-supplied [`GenericTypeInterner`].
-pub struct FunctionSignature {
-    pub generics: Vec<GenericParameter>,
-    pub inputs: Vec<TypeExpression>,
-    pub output: TypeExpression,
+pub(super) struct FunctionSignature {
+    pub(super) generics: Vec<GenericParameter>,
+    pub(super) inputs: Vec<TypeExpression>,
+    pub(super) output: TypeExpression,
 }
 
 /// Fixed-size compile-time table of signature builder functions indexed by enum
@@ -128,15 +126,15 @@ pub struct FunctionSignature {
 /// # Intent
 /// Uses lazy builder closures instead of static literals so nested compound
 /// [`TypeExpression`] nodes can register into the active [`GenericTypeInterner`].
-pub struct FunctionRegistry<const N: usize> {
+pub(super) struct FunctionRegistry<const N: usize> {
     /// Builder callbacks keyed by `#[repr(usize)]` discriminant.
-    pub builders: [fn(&mut GenericTypeInterner) -> FunctionSignature; N],
+    pub(super) builders: [fn(&mut GenericTypeInterner) -> FunctionSignature; N],
 }
 
 impl<const N: usize> FunctionRegistry<N> {
     /// Constructs the [`FunctionSignature`] at `index` using `interner`,
     /// returning `None` if `index >= N`.
-    pub fn build(
+    pub(super) fn build(
         &self,
         index: usize,
         interner: &mut GenericTypeInterner,
@@ -192,8 +190,8 @@ fn generic_parameter(identifier: u64) -> GenericParameter {
 /// - `VectorGet`, `VectorPop`, `StringGetCharacter`, `DivInteger`, `RemInteger`,
 ///   `RemEuclidInteger`, and `Unwrap*` trap at runtime on domain/bounds failures.
 define_function_registry!(
-    pub enum Functions;
-    pub const FUNCTION_REGISTRY;
+    pub(super) enum Functions;
+    pub(super) const FUNCTION_REGISTRY;
 
     AddInteger => {
         |_interner: &mut GenericTypeInterner| FunctionSignature {
@@ -491,8 +489,8 @@ define_function_registry!(
 /// - `WriteGlobalMemory` enforces `modification_namespace_list` write permissions.
 /// - `GetInputSlot` traps on out-of-bounds or `Uninitialized` entries.
 define_function_registry!(
-    pub enum SpecialFunctions;
-    pub const SPECIAL_FUNCTIONS_REGISTRY;
+    pub(super) enum SpecialFunctions;
+    pub(super) const SPECIAL_FUNCTIONS_REGISTRY;
 
     ReadGlobalMemory => {
         |interner: &mut GenericTypeInterner| FunctionSignature {

@@ -16,6 +16,5 @@
 //! - `runtime_engine` and `runtime_task` remain crate-private until the public
 //!   `ProgramCandidate` and `state-game-core` `State` contracts are finalized.
 
-pub mod persistent_vector;
 mod runtime_engine;
-mod virtual_machine;
+pub mod virtual_machine;

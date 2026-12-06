@@ -6,8 +6,8 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use crate::virtual_machine::instruction::{FunctionIdentifier, RuntimeTaskIdentifier, Slot};
-use crate::virtual_machine::types::RuntimeValue;
+use super::instruction::{FunctionIdentifier, RuntimeTaskIdentifier, Slot};
+use super::types::RuntimeValue;
 
 /// Event envelope emitted by a [`RuntimeTask`](crate::virtual_machine::runtime_task::RuntimeTask)
 /// over its logger channel.
@@ -16,13 +16,13 @@ use crate::virtual_machine::types::RuntimeValue;
 /// - Tagged with the emitting task's `virtual_machine_identifier`.
 /// - Delivery is best-effort via non-blocking `try_send`; full or closed channels
 ///   drop events without halting VM execution.
-pub struct RuntimeTaskEvent {
-    pub virtual_machine_identifier: RuntimeTaskIdentifier,
-    pub virtual_machine_event_kind: RuntimeTaskEventKind,
+pub(super) struct RuntimeTaskEvent {
+    pub(super) virtual_machine_identifier: RuntimeTaskIdentifier,
+    pub(super) virtual_machine_event_kind: RuntimeTaskEventKind,
 }
 
 /// Payload variants carried by [`RuntimeTaskEvent`].
-pub enum RuntimeTaskEventKind {
+pub(super) enum RuntimeTaskEventKind {
     Log(RuntimeTaskLog),
     Trap(RuntimeTaskTrap),
     StateChange(StateChange),
@@ -30,14 +30,14 @@ pub enum RuntimeTaskEventKind {
 }
 
 /// Structured log message emitted during task execution.
-pub struct RuntimeTaskLog {
-    pub level: RuntimeTaskLogLevel,
-    pub message: String,
+pub(super) struct RuntimeTaskLog {
+    pub(super) level: RuntimeTaskLogLevel,
+    pub(super) message: String,
 }
 
 /// Severity or diagnostic category of a [`RuntimeTaskLog`].
 #[derive(Debug)]
-pub enum RuntimeTaskLogLevel {
+pub(super) enum RuntimeTaskLogLevel {
     Trace,
     Debug,
     Info,
@@ -53,9 +53,9 @@ pub enum RuntimeTaskLogLevel {
 /// - `trapped_position` records the instruction pointer where the trap occurred
 ///   (or the caller's waiting `DefinedCall` instruction for propagated child traps).
 #[derive(Clone, Debug)]
-pub struct RuntimeTaskTrap {
-    pub trapped_position: usize,
-    pub reason: TrapReason,
+pub(super) struct RuntimeTaskTrap {
+    pub(super) trapped_position: usize,
+    pub(super) reason: TrapReason,
 }
 
 /// Runtime failure reasons that static verification either cannot rule out or
@@ -66,7 +66,7 @@ pub struct RuntimeTaskTrap {
 /// `UninitializedSlotTrap`) from internal `VerifierBug` conditions that indicate
 /// unverified or corrupted bytecode reached the VM.
 #[derive(Clone, Debug)]
-pub enum TrapReason {
+pub(super) enum TrapReason {
     /// `UnwrapSome` on a `None` value.
     UnwrapNone,
     /// `UnwrapOk` on an `Err` value.
@@ -106,10 +106,10 @@ pub enum TrapReason {
 }
 
 /// Slot mutation record emitted whenever `RuntimeTask::write` updates a slot.
-pub struct StateChange {
-    pub identifier: String,
-    pub old: Option<Arc<RuntimeValue>>,
-    pub new: Option<Arc<RuntimeValue>>,
+pub(super) struct StateChange {
+    pub(super) identifier: String,
+    pub(super) old: Option<Arc<RuntimeValue>>,
+    pub(super) new: Option<Arc<RuntimeValue>>,
 }
 
 /// Reserved message type representing an asynchronous cross-task call request.
@@ -117,16 +117,16 @@ pub struct StateChange {
 /// # Constraints
 /// - Currently unused by [`Scheduler`](crate::virtual_machine::scheduler::Scheduler),
 ///   which coordinates calls synchronously via [`RuntimeTaskYield`].
-pub struct RuntimeTaskCallEvent {
-    pub self_identifier: FunctionIdentifier,
-    pub function_identifier: FunctionIdentifier,
-    pub input: HashMap<Slot, Arc<RuntimeValue>>,
-    pub output: HashMap<Slot, Arc<RuntimeValue>>,
+pub(super) struct RuntimeTaskCallEvent {
+    pub(super) self_identifier: FunctionIdentifier,
+    pub(super) function_identifier: FunctionIdentifier,
+    pub(super) input: HashMap<Slot, Arc<RuntimeValue>>,
+    pub(super) output: HashMap<Slot, Arc<RuntimeValue>>,
 }
 
 impl RuntimeTaskCallEvent {
     /// Constructs a [`RuntimeTaskCallEvent`] record.
-    pub fn new(
+    pub(super) fn new(
         self_identifier: FunctionIdentifier,
         function_identifier: FunctionIdentifier,
         input: HashMap<Slot, Arc<RuntimeValue>>,
@@ -151,7 +151,7 @@ impl RuntimeTaskCallEvent {
 /// - `Return`: explicitly returns values from `ReturnDefinedCall` (used for
 ///   early returns or returning explicit slot outputs).
 #[derive(Debug)]
-pub enum RuntimeTaskYield {
+pub(super) enum RuntimeTaskYield {
     Call {
         function_identifier: FunctionIdentifier,
         inputs: Vec<Arc<RuntimeValue>>,

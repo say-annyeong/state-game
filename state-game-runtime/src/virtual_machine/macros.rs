@@ -32,7 +32,7 @@ macro_rules! define_function_registry {
         }
 
         impl $enum_name {
-            pub const COUNT: usize = [
+            pub(super) const COUNT: usize = [
                 $(
                     stringify!($function_name)
                 ),*

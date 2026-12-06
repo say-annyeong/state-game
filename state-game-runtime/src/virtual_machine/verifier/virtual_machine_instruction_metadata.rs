@@ -1,7 +1,7 @@
 //! Metadata descriptors pairing VM function bodies with their slot, input, and output types.
 
-use crate::virtual_machine::instruction::FunctionIdentifier;
-use crate::virtual_machine::types::{ConcreteType, TypeExpression};
+use super::super::instruction::FunctionIdentifier;
+use super::super::types::{ConcreteType, TypeExpression};
 
 /// Compiler-produced function metadata prior to type inference and lowering.
 ///
@@ -10,11 +10,11 @@ use crate::virtual_machine::types::{ConcreteType, TypeExpression};
 ///   expression-level types (which may contain generics).
 /// - `input_types` corresponds positionally to initial slots `0..input_types.len()`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExpressionFunctionMetadata {
-    pub function_identifier: FunctionIdentifier,
-    pub slot_types: Vec<TypeExpression>,
-    pub input_types: Vec<TypeExpression>,
-    pub output_types: Vec<TypeExpression>,
+pub(crate) struct ExpressionFunctionMetadata {
+    pub(crate) function_identifier: FunctionIdentifier,
+    pub(crate) slot_types: Vec<TypeExpression>,
+    pub(crate) input_types: Vec<TypeExpression>,
+    pub(crate) output_types: Vec<TypeExpression>,
 }
 
 /// Lowered function metadata consumed by the verifier and [`Scheduler`](crate::virtual_machine::scheduler::Scheduler).
@@ -30,10 +30,10 @@ pub struct ExpressionFunctionMetadata {
 ///   `function_identifier` without per-call-site specialization because user-defined
 ///   functions pass values through without inspecting generic types.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConcreteFunctionMetadata {
-    pub function_identifier: FunctionIdentifier,
-    pub sub_function_identifier: FunctionIdentifier,
-    pub slot_types: Vec<ConcreteType>,
-    pub input_types: Vec<ConcreteType>,
-    pub output_types: Vec<ConcreteType>,
+pub(crate) struct ConcreteFunctionMetadata {
+    pub(crate) function_identifier: FunctionIdentifier,
+    pub(crate) sub_function_identifier: FunctionIdentifier,
+    pub(crate) slot_types: Vec<ConcreteType>,
+    pub(crate) input_types: Vec<ConcreteType>,
+    pub(crate) output_types: Vec<ConcreteType>,
 }

@@ -12,18 +12,19 @@
 
 use std::sync::Arc;
 
-use crate::virtual_machine::{
+use super::{
+    contract_verifier::VerifyError,
+    type_analysis::{analyze, AnalysisFailure, AnalyzedProgram},
+    type_inference::InferenceError,
+    virtual_machine_instruction_metadata::ExpressionFunctionMetadata,
+};
+use super::super::{
     instruction::{
         ExpressionInstruction, FunctionIdentifier, Functions, Instruction, Literal,
         SpecialFunctions,
     },
     types::{GenericTypeInterner, PrimitiveType, TypeExpression},
-    verifier::{
-        contract_verifier::VerifyError, type_analysis::analyze, type_inference::InferenceError,
-        virtual_machine_instruction_metadata::ExpressionFunctionMetadata,
-    },
 };
-use crate::virtual_machine::verifier::type_analysis::{AnalysisFailure, AnalyzedProgram};
 // =============================================================================
 // 헬퍼
 // =============================================================================
@@ -550,7 +551,7 @@ fn ok_result_functions() {
 /// AnalyzedProgram에 담긴 concrete 슬롯 타입이 추론 결과와 일치한다.
 #[test]
 fn ok_analyzed_program_slot_types_are_concrete() {
-    use crate::virtual_machine::types::{ConcreteType, PrimitiveType as PT};
+    use super::super::types::{ConcreteType, PrimitiveType as PT};
 
     let result = analyze_single(
         1,

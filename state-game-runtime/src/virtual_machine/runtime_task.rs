@@ -11,18 +11,19 @@ use std::{ops::Deref, sync::Arc, time::Instant};
 
 use state_game_core::{Identifier, Namespace};
 
-use crate::{
-    persistent_vector::InnerPersistentVector,
-    virtual_machine::{
-        event::{
-            RuntimeTaskEvent, RuntimeTaskEventKind, RuntimeTaskLog, RuntimeTaskLogLevel,
-            RuntimeTaskTrap, RuntimeTaskYield, StateChange, TrapReason,
-        },
-        instruction::{
-            ConcreteInstruction, FunctionIdentifier, Functions, Instruction, Literal,
-            RuntimeTaskIdentifier, Slot, SpecialFunctions,
-        },
-        types::{PrimitiveType, RuntimeValue},
+use super::{
+    types::{
+        persistent_vector::PersistentVector,
+        PrimitiveType,
+        RuntimeValue
+    },
+    event::{
+        RuntimeTaskEvent, RuntimeTaskEventKind, RuntimeTaskLog, RuntimeTaskLogLevel,
+        RuntimeTaskTrap, RuntimeTaskYield, StateChange, TrapReason,
+    },
+    instruction::{
+        ConcreteInstruction, FunctionIdentifier, Functions, Instruction, Literal,
+        RuntimeTaskIdentifier, Slot, SpecialFunctions,
     },
 };
 
@@ -76,22 +77,22 @@ enum ExecutionResult {
 /// - Does not persist `global_memory` across ticks (tick reset is owned by the
 ///   outer runtime orchestrator).
 /// - Does not inspect or enforce CFG initialization paths statically.
-pub struct RuntimeTask {
-    pub logger_sender: Sender<RuntimeTaskEvent>,
-    pub virtual_machine_identifier: RuntimeTaskIdentifier,
-    pub instruction_pointer: usize,
-    pub instructions: Arc<[ConcreteInstruction]>,
-    pub input_slots: Vec<Arc<RuntimeValue>>,
-    pub output_slots: Vec<Arc<RuntimeValue>>,
-    pub slots: Vec<Arc<RuntimeValue>>,
-    pub global_memory: Arc<DashMap<(Namespace, Identifier), RuntimeValue>>,
-    pub modification_namespace_list: Arc<[Namespace]>,
+pub(super) struct RuntimeTask {
+    pub(super) logger_sender: Sender<RuntimeTaskEvent>,
+    pub(super) virtual_machine_identifier: RuntimeTaskIdentifier,
+    pub(super) instruction_pointer: usize,
+    pub(super) instructions: Arc<[ConcreteInstruction]>,
+    pub(super) input_slots: Vec<Arc<RuntimeValue>>,
+    pub(super) output_slots: Vec<Arc<RuntimeValue>>,
+    pub(super) slots: Vec<Arc<RuntimeValue>>,
+    pub(super) global_memory: Arc<DashMap<(Namespace, Identifier), RuntimeValue>>,
+    pub(super) modification_namespace_list: Arc<[Namespace]>,
 }
 
 impl RuntimeTask {
     /// Creates a new [`RuntimeTask`] starting at instruction pointer `0` with
     /// `slots_size` slots initialized to [`RuntimeValue::Uninitialized`].
-    pub fn new(
+    pub(super) fn new(
         logger_sender: Sender<RuntimeTaskEvent>,
         self_identifier: RuntimeTaskIdentifier,
         instructions: Arc<[ConcreteInstruction]>,
@@ -111,7 +112,7 @@ impl RuntimeTask {
     }
 
     /// Creates a [`RuntimeTask`] initialized at an explicit `instruction_pointer`.
-    pub fn with_instruction_pointer(
+    pub(super) fn with_instruction_pointer(
         logger_sender: Sender<RuntimeTaskEvent>,
         virtual_machine_identifier: RuntimeTaskIdentifier,
         instructions: Arc<[ConcreteInstruction]>,
@@ -143,7 +144,7 @@ impl RuntimeTask {
     /// - Unused by [`Scheduler`](crate::virtual_machine::scheduler::Scheduler),
     ///   which constructs child tasks directly via [`RuntimeTask::new`]; kept for
     ///   direct callers.
-    pub fn call_function(
+    pub(super) fn call_function(
         &self,
         virtual_machine_identifier: RuntimeTaskIdentifier,
         instruction_pointer: usize,
@@ -242,7 +243,7 @@ impl RuntimeTask {
 
     /// Runs instructions from the current `instruction_pointer` with no step or
     /// wall-clock budget until yielding or halting.
-    pub fn run_until_yield(&mut self) -> Result<RuntimeTaskYield, RuntimeTaskTrap> {
+    pub(super) fn run_until_yield(&mut self) -> Result<RuntimeTaskYield, RuntimeTaskTrap> {
         self.run_until_yield_with_budget(None, None)
     }
 
@@ -256,7 +257,7 @@ impl RuntimeTask {
     ///   required unless explicit early return or return values are needed.
     /// - Traps and budget overruns emit `Trap` and `ExecutionFinished` events
     ///   before returning `Err(trap)`.
-    pub fn run_until_yield_with_budget(
+    pub(super) fn run_until_yield_with_budget(
         &mut self,
         maximum_steps: Option<u64>,
         deadline: Option<Instant>,
@@ -342,7 +343,7 @@ impl RuntimeTask {
     /// # Assumptions
     /// - Caller's `instruction_pointer` currently points at the yielded
     ///   `DefinedCall` instruction.
-    pub fn resume_call(
+    pub(super) fn resume_call(
         &mut self,
         values: impl IntoIterator<Item = (Slot, Arc<RuntimeValue>)>,
     ) -> Result<(), RuntimeTaskTrap> {
@@ -806,7 +807,7 @@ impl RuntimeTask {
                         "Argument count Mismatch".to_string(),
                     )));
                 }
-                Ok(Arc::new(RuntimeValue::Vector(InnerPersistentVector::new())))
+                Ok(Arc::new(RuntimeValue::Vector(PersistentVector::new())))
             }
 
             Functions::VectorPush => {
@@ -1173,14 +1174,14 @@ fn parse_literal(primitive_type: &PrimitiveType, lit: &Literal) -> Option<Runtim
 /// # Exclusions
 /// - Does not exit on individual `ExecutionFinished` events so multiple tasks
 ///   sharing a logger sender can complete within the same session.
-pub struct Logger {
+pub(super) struct Logger {
     channel_receiver: Receiver<RuntimeTaskEvent>,
     verbose: bool,
 }
 
 impl Logger {
     /// Creates a non-verbose [`Logger`] reading from `receiver`.
-    pub fn new(receiver: Receiver<RuntimeTaskEvent>) -> Self {
+    pub(super) fn new(receiver: Receiver<RuntimeTaskEvent>) -> Self {
         Self {
             channel_receiver: receiver,
             verbose: false,
@@ -1188,13 +1189,13 @@ impl Logger {
     }
 
     /// Enables or disables printing slot `StateChange` events.
-    pub fn with_verbose(mut self, verbose: bool) -> Self {
+    pub(super) fn with_verbose(mut self, verbose: bool) -> Self {
         self.verbose = verbose;
         self
     }
 
     /// Consumes and prints events until the channel closes.
-    pub fn run(&self) {
+    pub(super) fn run(&self) {
         while let Ok(event) = self.channel_receiver.recv() {
             match event.virtual_machine_event_kind {
                 RuntimeTaskEventKind::Log(l) => {

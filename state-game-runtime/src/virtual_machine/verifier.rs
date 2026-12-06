@@ -15,13 +15,13 @@
 //! `preprocessing` and `instruction_verifier` are retained for reference only and
 //! are no longer used by any production or test code.
 
-pub mod contract_verifier;
-pub mod instruction_verifier;
-pub mod preprocessing;
-pub mod signature;
-pub mod type_analysis;
-pub mod type_inference;
-pub mod virtual_machine_instruction_metadata;
+pub(super) mod contract_verifier;
+pub(super) mod instruction_verifier;
+pub(super) mod preprocessing;
+pub(super) mod signature;
+pub(super) mod type_analysis;
+pub(super) mod type_inference;
+pub(super) mod virtual_machine_instruction_metadata;
 
 #[cfg(test)]
 mod test;

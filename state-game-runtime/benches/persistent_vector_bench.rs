@@ -2,7 +2,7 @@ use criterion::{Criterion, criterion_group, criterion_main};
 
 use std::{hint::black_box, sync::Arc};
 
-use state_game_runtime::persistent_vector::PersistentVector;
+use state_game_runtime::virtual_machine::types::persistent_vector::PersistentVector;
 
 fn bench_push(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("push");

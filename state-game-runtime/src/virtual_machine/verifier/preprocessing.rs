@@ -12,8 +12,7 @@
 //!   to `PrimitiveType::Unit` (whereas [`TypeInference`](super::type_inference::TypeInference)
 //!   reports `InferenceError`).
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use super::super::{
     instruction::{ConcreteInstruction, ExpressionInstruction, FunctionIdentifier, Instruction},
@@ -493,11 +492,12 @@ impl<'a> Preprocessing<'a> {
                             function_identifier,
                             outputs,
                         } = instruction
-                            && *function_identifier == metadata.function_identifier {
-                                return outputs
-                                    .get(index)
-                                    .and_then(|slot| slot_map.get(slot).cloned());
-                            }
+                            && *function_identifier == metadata.function_identifier
+                        {
+                            return outputs
+                                .get(index)
+                                .and_then(|slot| slot_map.get(slot).cloned());
+                        }
                         None
                     })
                 })
@@ -637,7 +637,7 @@ impl<'a> Preprocessing<'a> {
     }
 
     /// Applies explicit `generic_arguments` (e.g., `fn f<Int>(42)`).
-        fn try_apply_explicit(
+    fn try_apply_explicit(
         &mut self,
         parameter_identifiers: &[GenericIdentifier],
         signature_inputs: &[TypeExpression],
@@ -772,7 +772,7 @@ impl<'a> Preprocessing<'a> {
     }
 
     /// Infer generic assignments from known slots, then fill remaining slots.
-        fn infer_from_generic_signature(
+    fn infer_from_generic_signature(
         &mut self,
         parameter_identifiers: &[GenericIdentifier],
         signature_inputs: &[TypeExpression],
@@ -831,9 +831,10 @@ impl<'a> Preprocessing<'a> {
                     &assignments,
                     &self.generic_interner,
                     &mut self.concrete_interner,
-                ) {
-                    slot_map.insert(*slot, concrete_type);
-                }
+                )
+            {
+                slot_map.insert(*slot, concrete_type);
+            }
         }
         if !slot_map.contains_key(&output)
             && let Some(concrete_type) = substitute(
@@ -842,9 +843,10 @@ impl<'a> Preprocessing<'a> {
                 &assignments,
                 &self.generic_interner,
                 &mut self.concrete_interner,
-            ) {
-                slot_map.insert(output, concrete_type);
-            }
+            )
+        {
+            slot_map.insert(output, concrete_type);
+        }
     }
 
     /// Infer types for a DefinedCall from the callee's declared signature.
@@ -1102,7 +1104,7 @@ impl<'a> Preprocessing<'a> {
             .collect()
     }
 
-        fn resolve_generic_argument(
+    fn resolve_generic_argument(
         &mut self,
         parameter_identifiers: &[GenericIdentifier],
         explicit: &[TypeExpression],

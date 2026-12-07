@@ -13,8 +13,7 @@
 
 pub mod persistent_vector;
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use self::persistent_vector::PersistentVector;
 use super::instruction::InstructionTypeMaker;

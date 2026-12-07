@@ -13,17 +13,17 @@
 use std::sync::Arc;
 
 use super::{
+    super::{
+        instruction::{
+            ExpressionInstruction, FunctionIdentifier, Functions, Instruction, Literal,
+            SpecialFunctions,
+        },
+        types::{GenericTypeInterner, PrimitiveType, TypeExpression},
+    },
     contract_verifier::VerifyError,
-    type_analysis::{analyze, AnalysisFailure, AnalyzedProgram},
+    type_analysis::{AnalysisFailure, AnalyzedProgram, analyze},
     type_inference::InferenceError,
     virtual_machine_instruction_metadata::ExpressionFunctionMetadata,
-};
-use super::super::{
-    instruction::{
-        ExpressionInstruction, FunctionIdentifier, Functions, Instruction, Literal,
-        SpecialFunctions,
-    },
-    types::{GenericTypeInterner, PrimitiveType, TypeExpression},
 };
 // =============================================================================
 // 헬퍼
@@ -77,10 +77,7 @@ fn analyze_single(
     output_types: Vec<TypeExpression>,
     instructions: Vec<ExpressionInstruction>,
     interner: GenericTypeInterner,
-) -> Result<
-    AnalyzedProgram,
-    AnalysisFailure,
-> {
+) -> Result<AnalyzedProgram, AnalysisFailure> {
     let metadata = ExpressionFunctionMetadata {
         function_identifier,
         slot_types,

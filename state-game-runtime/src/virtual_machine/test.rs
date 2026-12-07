@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use dashmap::DashMap;
+
 use state_game_core::Namespace;
 
 use super::{
@@ -9,8 +10,7 @@ use super::{
     scheduler::{Scheduler, SchedulerOption},
     types::{GenericTypeInterner, PrimitiveType, RuntimeValue, TypeExpression},
     verifier::{
-        type_analysis::analyze,
-        virtual_machine_instruction_metadata::ExpressionFunctionMetadata,
+        type_analysis::analyze, virtual_machine_instruction_metadata::ExpressionFunctionMetadata,
     },
 };
 
@@ -42,17 +42,11 @@ fn character_expression() -> TypeExpression {
     TypeExpression::Primitive(PrimitiveType::Character)
 }
 
-fn vector_expression(
-    inner: TypeExpression,
-    interner: &mut GenericTypeInterner,
-) -> TypeExpression {
+fn vector_expression(inner: TypeExpression, interner: &mut GenericTypeInterner) -> TypeExpression {
     TypeExpression::Vector(interner.intern(inner))
 }
 
-fn option_expression(
-    inner: TypeExpression,
-    interner: &mut GenericTypeInterner,
-) -> TypeExpression {
+fn option_expression(inner: TypeExpression, interner: &mut GenericTypeInterner) -> TypeExpression {
     TypeExpression::Option(interner.intern(inner))
 }
 
@@ -1293,9 +1287,7 @@ fn test_special_global_memory_read_write() {
         matches!(&*slots[3], RuntimeValue::Result(Ok(v))  if matches!(&**v, RuntimeValue::Unit))
     );
     assert!(matches!(&*slots[4], RuntimeValue::Result(Ok(v))  if *v.integer() == 42));
-    assert!(
-        matches!(&*slots[6], RuntimeValue::Result(Err(v)) if v.string().as_ref() == "absent")
-    );
+    assert!(matches!(&*slots[6], RuntimeValue::Result(Err(v)) if v.string().as_ref() == "absent"));
     assert!(
         matches!(&*slots[9], RuntimeValue::Result(Err(v)) if v.string().as_ref() == "permission denied")
     );
@@ -1355,13 +1347,12 @@ fn test_special_get_modification_namespace_list() {
         input_types: vec![],
         output_types: vec![],
     };
-    let instructions: Arc<[ExpressionInstruction]> =
-        Arc::from(vec![Instruction::SpecialCall {
-            function_name: SpecialFunctions::GetModificationNamespaceList,
-            generic_arguments: Box::new([]),
-            inputs: vec![],
-            output: 0,
-        }]);
+    let instructions: Arc<[ExpressionInstruction]> = Arc::from(vec![Instruction::SpecialCall {
+        function_name: SpecialFunctions::GetModificationNamespaceList,
+        generic_arguments: Box::new([]),
+        inputs: vec![],
+        output: 0,
+    }]);
     let program = vec![(metadata, instructions)];
     let analyzed = analyze(&program, interner).unwrap_or_else(|error| {
         panic!(
@@ -1575,9 +1566,9 @@ fn test_trap_vector_index_out_of_bounds() {
     let traps = scheduler.tick(SchedulerOption::default());
     assert_eq!(traps.len(), 1);
     assert!(matches!(
-            traps[0].1.reason,
-            TrapReason::IndexOutOfBounds { .. }
-        ));
+        traps[0].1.reason,
+        TrapReason::IndexOutOfBounds { .. }
+    ));
 }
 
 /// StringGetCharacter 범위 초과 → StringIndexOutOfBounds 트랩
@@ -1621,9 +1612,9 @@ fn test_trap_string_index_out_of_bounds() {
     let traps = scheduler.tick(SchedulerOption::default());
     assert_eq!(traps.len(), 1);
     assert!(matches!(
-            traps[0].1.reason,
-            TrapReason::StringIndexOutOfBounds { .. }
-        ));
+        traps[0].1.reason,
+        TrapReason::StringIndexOutOfBounds { .. }
+    ));
 }
 
 /// UnwrapSome(None) → UnwrapNone 트랩
@@ -1841,9 +1832,9 @@ fn test_trap_vector_pop_empty() {
     let traps = scheduler.tick(SchedulerOption::default());
     assert_eq!(traps.len(), 1);
     assert!(matches!(
-            traps[0].1.reason,
-            TrapReason::IndexOutOfBounds { .. }
-        ));
+        traps[0].1.reason,
+        TrapReason::IndexOutOfBounds { .. }
+    ));
 }
 
 /// 미초기화 슬롯 읽기 → UninitializedSlotTrap
@@ -1956,9 +1947,9 @@ fn test_trap_uninitialized_slot() {
     let traps = scheduler.tick(SchedulerOption::default());
     assert_eq!(traps.len(), 1);
     assert!(matches!(
-            traps[0].1.reason,
-            TrapReason::UninitializedSlotTrap { slot: 1 }
-        ));
+        traps[0].1.reason,
+        TrapReason::UninitializedSlotTrap { slot: 1 }
+    ));
 }
 
 /// 자식 태스크 트랩 → 부모로 ChildTaskTrapped 전파
@@ -2024,9 +2015,9 @@ fn test_trap_child_propagates_to_parent() {
     assert!(matches!(traps[0].1.reason, TrapReason::DivisionByZero));
     assert_eq!(traps[1].0, parent_identifier);
     assert!(matches!(
-            traps[1].1.reason,
-            TrapReason::ChildTaskTrapped { .. }
-        ));
+        traps[1].1.reason,
+        TrapReason::ChildTaskTrapped { .. }
+    ));
 }
 
 /// InstructionBudgetExceeded: 무한 Jump 루프를 스텝 제한으로 중단
@@ -2058,12 +2049,12 @@ fn test_trap_instruction_budget_exceeded() {
     let traps = scheduler.tick(scheduler_option);
     assert_eq!(traps.len(), 1);
     assert!(matches!(
-            traps[0].1.reason,
-            TrapReason::InstructionBudgetExceeded {
-                executed: 10,
-                limit: 10
-            }
-        ));
+        traps[0].1.reason,
+        TrapReason::InstructionBudgetExceeded {
+            executed: 10,
+            limit: 10
+        }
+    ));
 }
 
 // =========================================================================

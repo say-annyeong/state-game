@@ -459,17 +459,17 @@ impl InstructionVerifier {
         }
     }
 
-        fn verify_inputs(
-            &self,
-            metadata: &ConcreteFunctionMetadata,
-            initialized: &[bool],
-            instruction_pointer: usize,
-            inputs: &[Slot],
-            expected: &[TypeExpression],
-            generics: &[crate::virtual_machine::types::GenericParameter],
-            arguments: &[ConcreteType],
-            generic_interner: &GenericTypeInterner,
-            errors: &mut Vec<VerifyError>,
+    fn verify_inputs(
+        &self,
+        metadata: &ConcreteFunctionMetadata,
+        initialized: &[bool],
+        instruction_pointer: usize,
+        inputs: &[Slot],
+        expected: &[TypeExpression],
+        generics: &[crate::virtual_machine::types::GenericParameter],
+        arguments: &[ConcreteType],
+        generic_interner: &GenericTypeInterner,
+        errors: &mut Vec<VerifyError>,
     ) {
         if inputs.len() != expected.len() {
             errors.push(VerifyError::ArgumentCountMismatch {

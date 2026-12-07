@@ -6,8 +6,10 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use super::instruction::{FunctionIdentifier, RuntimeTaskIdentifier, Slot};
-use super::types::RuntimeValue;
+use super::{
+    instruction::{FunctionIdentifier, RuntimeTaskIdentifier, Slot},
+    types::RuntimeValue,
+};
 
 /// Event envelope emitted by a [`RuntimeTask`](crate::virtual_machine::runtime_task::RuntimeTask)
 /// over its logger channel.

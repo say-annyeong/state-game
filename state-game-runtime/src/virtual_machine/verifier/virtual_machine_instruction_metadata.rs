@@ -1,7 +1,9 @@
 //! Metadata descriptors pairing VM function bodies with their slot, input, and output types.
 
-use super::super::instruction::FunctionIdentifier;
-use super::super::types::{ConcreteType, TypeExpression};
+use super::super::{
+    instruction::FunctionIdentifier,
+    types::{ConcreteType, TypeExpression},
+};
 
 /// Compiler-produced function metadata prior to type inference and lowering.
 ///

@@ -5,18 +5,14 @@
 //! yielding to the [`Scheduler`](crate::virtual_machine::scheduler::Scheduler) on
 //! user-defined calls or returns and trapping cleanly on runtime failures.
 
+use std::{ops::Deref, sync::Arc, time::Instant};
+
 use crossbeam_channel::{Receiver, Sender};
 use dashmap::{DashMap, Entry, try_result::TryResult};
-use std::{ops::Deref, sync::Arc, time::Instant};
 
 use state_game_core::{Identifier, Namespace};
 
 use super::{
-    types::{
-        persistent_vector::PersistentVector,
-        PrimitiveType,
-        RuntimeValue
-    },
     event::{
         RuntimeTaskEvent, RuntimeTaskEventKind, RuntimeTaskLog, RuntimeTaskLogLevel,
         RuntimeTaskTrap, RuntimeTaskYield, StateChange, TrapReason,
@@ -25,6 +21,7 @@ use super::{
         ConcreteInstruction, FunctionIdentifier, Functions, Instruction, Literal,
         RuntimeTaskIdentifier, Slot, SpecialFunctions,
     },
+    types::{PrimitiveType, RuntimeValue, persistent_vector::PersistentVector},
 };
 
 /// Single-step outcome produced internally by [`RuntimeTask::execute`].
@@ -268,23 +265,25 @@ impl RuntimeTask {
 
         while self.instruction_pointer < self.instructions.len() {
             if let Some(limit) = maximum_steps
-                && executed_steps >= limit {
-                    let trap = self.trap(TrapReason::InstructionBudgetExceeded {
-                        executed: executed_steps,
-                        limit,
-                    });
-                    self.event_emit(RuntimeTaskEventKind::Trap(trap.clone()));
-                    self.event_emit(RuntimeTaskEventKind::ExecutionFinished);
-                    return Err(trap);
-                }
+                && executed_steps >= limit
+            {
+                let trap = self.trap(TrapReason::InstructionBudgetExceeded {
+                    executed: executed_steps,
+                    limit,
+                });
+                self.event_emit(RuntimeTaskEventKind::Trap(trap.clone()));
+                self.event_emit(RuntimeTaskEventKind::ExecutionFinished);
+                return Err(trap);
+            }
 
             if let Some(dl) = deadline
-                && Instant::now() >= dl {
-                    let trap = self.trap(TrapReason::TimeBudgetExceeded);
-                    self.event_emit(RuntimeTaskEventKind::Trap(trap.clone()));
-                    self.event_emit(RuntimeTaskEventKind::ExecutionFinished);
-                    return Err(trap);
-                }
+                && Instant::now() >= dl
+            {
+                let trap = self.trap(TrapReason::TimeBudgetExceeded);
+                self.event_emit(RuntimeTaskEventKind::Trap(trap.clone()));
+                self.event_emit(RuntimeTaskEventKind::ExecutionFinished);
+                return Err(trap);
+            }
 
             executed_steps += 1;
             let instruction = self.instructions[self.instruction_pointer].clone();

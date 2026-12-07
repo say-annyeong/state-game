@@ -17,6 +17,7 @@ use std::{
 
 use crossbeam_channel::bounded;
 use dashmap::DashMap;
+
 use state_game_core::{Identifier, Namespace};
 
 use super::{
@@ -438,9 +439,10 @@ impl Scheduler {
             if let TaskState::WaitingForReturn {
                 callee_identifier, ..
             } = state
-                && *callee_identifier == child_identifier {
-                    return Some(*identifier);
-                }
+                && *callee_identifier == child_identifier
+            {
+                return Some(*identifier);
+            }
             None
         })
     }
@@ -471,13 +473,14 @@ impl Scheduler {
             destination_slots.into_iter().zip(outputs).collect();
 
         if let Some(parent_task) = self.tasks.get_mut(&parent_identifier)
-            && let Err(trap) = parent_task.resume_call(pairs) {
-                traps.push((parent_identifier, trap.clone()));
-                self.states
-                    .insert(parent_identifier, TaskState::Trapped(trap.clone()));
-                self.fail_parent_if_waiting(parent_identifier, trap, traps);
-                return;
-            }
+            && let Err(trap) = parent_task.resume_call(pairs)
+        {
+            traps.push((parent_identifier, trap.clone()));
+            self.states
+                .insert(parent_identifier, TaskState::Trapped(trap.clone()));
+            self.fail_parent_if_waiting(parent_identifier, trap, traps);
+            return;
+        }
 
         self.states.insert(parent_identifier, TaskState::Ready);
         ready_queue.push_back(parent_identifier);

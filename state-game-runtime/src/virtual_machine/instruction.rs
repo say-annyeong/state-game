@@ -10,11 +10,13 @@
 //!   must stay synchronized by variant order (via `#[repr(usize)]`) and type
 //!   contract with `RuntimeTask::dispatch` and `RuntimeTask::special_dispatch`.
 
-use super::types::{
-    ConcreteType, GenericIdentifier, GenericKind, GenericParameter, GenericTypeInterner,
-    PrimitiveType, TypeExpression,
+use super::{
+    super::define_function_registry,
+    types::{
+        ConcreteType, GenericIdentifier, GenericKind, GenericParameter, GenericTypeInterner,
+        PrimitiveType, TypeExpression,
+    },
 };
-use super::super::define_function_registry;
 
 /// Zero-based index into a task's contiguous local slot table.
 pub(super) type Slot = u64;

@@ -2,6 +2,14 @@ use std::{iter::FusedIterator, sync::Arc};
 
 use super::Node;
 
+/// Iterator invariants:
+///
+/// - `remaining` equals the number of elements not yet yielded.
+/// - `front` and `back` delimit the remaining iteration range.
+/// - Elements yielded by either cursor are never yielded again.
+/// - If `remaining > 0`, both cursors can yield the next element
+///   in their respective traversal directions.
+/// - If `remaining == 0`, both `next()` and `next_back()` return `None`.
 pub struct Iter<T: ?Sized, const COUNT: usize> {
     front: Cursor<T, COUNT>,
     back: Cursor<T, COUNT>,
@@ -15,6 +23,9 @@ pub struct Iter<T: ?Sized, const COUNT: usize> {
 /// - For branch nodes, `index` is in the range `0..=length`.
 /// - Frames form a valid path from the root to the current node.
 /// - The top frame represents the next node to visit.
+/// - The cursor traverses elements in index order without skipping or
+///   revisiting any element.
+/// - The cursor yields every element in its traversal direction exactly once.
 struct Cursor<T: ?Sized, const COUNT: usize> {
     stack: Vec<Frame<T, COUNT>>,
 }

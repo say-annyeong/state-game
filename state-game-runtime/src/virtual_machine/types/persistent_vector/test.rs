@@ -1,7 +1,8 @@
 #[cfg(test)]
 mod tests {
-    use super::super::PersistentVector;
     use std::sync::Arc;
+
+    use super::super::PersistentVector;
 
     /// Verifies initial empty state invariants.
     #[test]
@@ -216,8 +217,9 @@ mod tests {
 
 #[cfg(test)]
 mod stress_tests {
-    use super::super::PersistentVector;
     use std::sync::Arc;
+
+    use super::super::PersistentVector;
 
     #[test]
     fn test_random_operations_against_vector() {

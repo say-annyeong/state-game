@@ -1,6 +1,6 @@
-use criterion::{Criterion, criterion_group, criterion_main};
-
 use std::{hint::black_box, sync::Arc};
+
+use criterion::{Criterion, criterion_group, criterion_main};
 
 use state_game_runtime::virtual_machine::types::persistent_vector::PersistentVector;
 

@@ -1,19 +1,218 @@
 mod iter;
 mod node_kind;
 
-use iter::Iter;
-use node_kind::{BranchNode, LeafNode, NodeArray};
 use std::{
     fmt::{Debug, Formatter},
     mem::MaybeUninit,
     sync::Arc,
 };
 
+use delegate::delegate;
+
+use self::{
+    iter::Iter,
+    node_kind::{BranchNode, LeafNode, NodeArray},
+};
+
 /// Branching factor for [`PersistentVector`] leaf and internal branch nodes.
 const NODE_CAPACITY: usize = 32;
 
 /// Default 32-way persistent vector using structural sharing via `Arc`.
-pub type PersistentVector<T> = InnerPersistentVector<T, NODE_CAPACITY>;
+pub struct PersistentVector<T: ?Sized> {
+    inner: InnerPersistentVector<T, NODE_CAPACITY>,
+}
+
+impl<T: ?Sized> PersistentVector<T> {
+    #[inline(always)]
+    pub fn new() -> Self {
+        Self {
+            inner: InnerPersistentVector::new(),
+        }
+    }
+
+    pub fn append(&self, other: &Self) -> Self {
+        Self {
+            inner: self.inner.append(&other.inner),
+        }
+    }
+
+    delegate! {
+        to self.inner {
+            pub fn len(&self) -> usize;
+            pub fn height(&self) -> usize;
+            pub fn capacity(&self) -> usize;
+            pub fn is_empty(&self) -> bool;
+
+            pub fn first(&self) -> Option<Arc<T>>;
+            pub fn last(&self) -> Option<Arc<T>>;
+            pub fn get(&self, index: usize) -> Option<Arc<T>>;
+
+            pub fn iter(&self) -> Iter<T, NODE_CAPACITY>;
+        }
+    }
+
+    delegate! {
+        to self.inner {
+            pub fn contains(&self, value: &T) -> bool
+            where
+                T: PartialEq;
+        }
+    }
+
+    delegate! {
+        to self.inner {
+            #[expr(Self::from($))]
+            pub fn truncate(&self, length: usize) -> Self;
+
+            #[expr(Self::from($))]
+            pub fn clear(&self) -> Self;
+
+            #[expr(Self::from($))]
+            pub fn push(&self, value: Arc<T>) -> Self;
+
+            #[expr(Self::from($))]
+            pub fn remove(&self, index: usize) -> Self;
+
+            #[expr(Self::from($))]
+            pub fn sort(&self) -> Self
+            where
+                T: Ord;
+
+            #[expr(Self::from($))]
+            pub fn sort_unstable(&self) -> Self
+            where
+                T: Ord;
+
+            #[expr(Self::from($))]
+            pub fn sort_by<F>(&self, compare: F) -> Self
+            where
+                F: FnMut(&T, &T) -> std::cmp::Ordering;
+
+            #[expr(Self::from($))]
+            pub fn sort_unstable_by<F>(&self, compare: F) -> Self
+            where
+                F: FnMut(&T, &T) -> std::cmp::Ordering;
+
+            #[expr(Self::from($))]
+            pub fn sort_by_key<K, F>(&self, key_function: F) -> Self
+            where
+                F: FnMut(&T) -> K,
+                K: Ord;
+
+            #[expr(Self::from($))]
+            pub fn sort_unstable_by_key<K, F>(&self, key_function: F) -> Self
+            where
+                F: FnMut(&T) -> K,
+                K: Ord;
+
+            #[expr(Self::from($))]
+            pub fn sort_by_cached_key<K, F>(&self, key_function: F) -> Self
+            where
+                F: FnMut(&T) -> K,
+                K: Ord;
+
+            #[expr(Self::from($))]
+            pub fn sort_unstable_by_cached_key<K, F>(&self, f: F) -> Self
+            where
+                F: FnMut(&T) -> K,
+                K: Ord;
+        }
+    }
+
+    delegate! {
+        to self.inner {
+            #[expr($.map(|inner| Self::from(inner)))]
+            pub fn pop(&self) -> Option<Self>;
+        }
+    }
+}
+
+impl<T: Sized> PersistentVector<T> {
+    delegate! {
+        to self.inner {
+            #[expr(Self::from($))]
+            pub fn insert(&self, index: usize, value: T) -> Self;
+
+            #[expr(Self::from($))]
+            pub fn extend<I>(&self, iter: I) -> Self
+            where
+                I: IntoIterator<Item = T>;
+        }
+    }
+
+    delegate! {
+        to self.inner {
+            #[expr($.map(|inner| Self::from(inner)))]
+            pub fn set(&self, index: usize, value: T) -> Result<Self, String>;
+
+            #[expr($.map(|inner| Self::from(inner)))]
+            pub fn update<F>(&self, index: usize, f: F) -> Result<Self, String>
+            where
+                F: FnOnce(&T) -> T;
+        }
+    }
+}
+
+impl<T: ?Sized> From<InnerPersistentVector<T, NODE_CAPACITY>> for PersistentVector<T> {
+    fn from(inner: InnerPersistentVector<T, NODE_CAPACITY>) -> Self {
+        Self { inner }
+    }
+}
+
+impl<T: ?Sized> Default for PersistentVector<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T: ?Sized> Clone for PersistentVector<T> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+impl<'a, T: ?Sized> IntoIterator for &'a PersistentVector<T> {
+    type Item = Arc<T>;
+    type IntoIter = Iter<T, NODE_CAPACITY>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        (&self.inner).into_iter()
+    }
+}
+
+impl<T: ?Sized> IntoIterator for PersistentVector<T> {
+    type Item = Arc<T>;
+    type IntoIter = Iter<T, NODE_CAPACITY>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.inner.into_iter()
+    }
+}
+
+impl<T> FromIterator<T> for PersistentVector<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+        Self {
+            inner: iter.into_iter().collect(),
+        }
+    }
+}
+
+impl<T: PartialEq + ?Sized> PartialEq for PersistentVector<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner == other.inner
+    }
+}
+
+impl<T: Eq + ?Sized> Eq for PersistentVector<T> {}
+
+impl<T: Debug + ?Sized> Debug for PersistentVector<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        Debug::fmt(&self.inner, f)
+    }
+}
+
 
 /// Immutable, structurally shared radix-tree vector parameterized by node `CAPACITY`.
 ///
@@ -26,7 +225,7 @@ pub type PersistentVector<T> = InnerPersistentVector<T, NODE_CAPACITY>;
 ///
 /// # Exclusions
 /// - Does not implement `Serialize` / `Deserialize` directly.
-pub struct InnerPersistentVector<T: ?Sized, const CAPACITY: usize> {
+struct InnerPersistentVector<T: ?Sized, const CAPACITY: usize> {
     root: Option<Arc<Node<T, CAPACITY>>>,
     size: usize,
     height: usize,
@@ -73,12 +272,6 @@ pub struct InnerPersistentVector<T: ?Sized, const CAPACITY: usize> {
 enum Node<T: ?Sized, const COUNT: usize> {
     Branch(BranchNode<T, COUNT>),
     Leaf(LeafNode<T, COUNT>),
-}
-
-impl<T: ?Sized, const CAPACITY: usize> Default for InnerPersistentVector<T, CAPACITY> {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl<T: ?Sized, const CAPACITY: usize> InnerPersistentVector<T, CAPACITY> {
@@ -937,6 +1130,12 @@ impl<T: ?Sized, const COUNT: usize> Node<T, COUNT> {
                 }
             }
         }
+    }
+}
+
+impl<T: ?Sized, const CAPACITY: usize> Default for InnerPersistentVector<T, CAPACITY> {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

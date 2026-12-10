@@ -12,7 +12,6 @@
 //! # Exclusions
 //! Does not own VM instruction layouts, slot tables, or runtime scheduling.
 
-pub mod helper;
 mod mod_metadata;
 
 use std::{any::Any, collections::HashMap, fmt, sync::Arc};
@@ -788,14 +787,14 @@ pub enum InputVariation {
 /// Numeric variants supported by [`InputVariation`].
 pub enum InputVariationNumber {
     /// Integer value.
-    IntegerNumber(i64),
+    Integer(i64),
     /// Rational value represented by numerator and denominator.
-    RationalNumber(i64, i64),
+    Rational(i64, i64),
     /// Floating-point value.
     Float(f64),
     /// Complex value represented by real and imaginary components.
-    ComplexNumber(i64, i64),
-    ComplexFloat(f64, f64),
+    IntegerComplex(i64, i64),
+    FloatComplex(f64, f64),
 }
 
 /// Custom structured input carrying `namespace:snake_case` tag labels and a typed payload.

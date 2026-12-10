@@ -16,8 +16,6 @@
 //! are no longer used by any production or test code.
 
 pub(super) mod contract_verifier;
-pub(super) mod instruction_verifier;
-pub(super) mod preprocessing;
 pub(super) mod signature;
 pub(super) mod type_analysis;
 pub(super) mod type_inference;

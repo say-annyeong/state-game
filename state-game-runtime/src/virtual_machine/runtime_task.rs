@@ -7,7 +7,7 @@
 
 use std::{ops::Deref, sync::Arc, time::Instant};
 
-use crossbeam_channel::{Receiver, Sender};
+use crossbeam_channel::{Receiver, Sender, unbounded};
 use dashmap::{DashMap, Entry, try_result::TryResult};
 
 use state_game_core::{Identifier, Namespace};
@@ -74,22 +74,22 @@ enum ExecutionResult {
 /// - Does not persist `global_memory` across ticks (tick reset is owned by the
 ///   outer runtime orchestrator).
 /// - Does not inspect or enforce CFG initialization paths statically.
-pub(super) struct RuntimeTask {
-    pub(super) logger_sender: Sender<RuntimeTaskEvent>,
-    pub(super) virtual_machine_identifier: RuntimeTaskIdentifier,
-    pub(super) instruction_pointer: usize,
-    pub(super) instructions: Arc<[ConcreteInstruction]>,
-    pub(super) input_slots: Vec<Arc<RuntimeValue>>,
-    pub(super) output_slots: Vec<Arc<RuntimeValue>>,
-    pub(super) slots: Vec<Arc<RuntimeValue>>,
-    pub(super) global_memory: Arc<DashMap<(Namespace, Identifier), RuntimeValue>>,
-    pub(super) modification_namespace_list: Arc<[Namespace]>,
+pub struct RuntimeTask {
+    pub logger_sender: Sender<RuntimeTaskEvent>,
+    pub virtual_machine_identifier: RuntimeTaskIdentifier,
+    pub instruction_pointer: usize,
+    pub instructions: Arc<[ConcreteInstruction]>,
+    pub input_slots: Vec<Arc<RuntimeValue>>,
+    pub output_slots: Vec<Arc<RuntimeValue>>,
+    pub slots: Vec<Arc<RuntimeValue>>,
+    pub global_memory: Arc<DashMap<(Namespace, Identifier), RuntimeValue>>,
+    pub modification_namespace_list: Arc<[Namespace]>,
 }
 
 impl RuntimeTask {
     /// Creates a new [`RuntimeTask`] starting at instruction pointer `0` with
     /// `slots_size` slots initialized to [`RuntimeValue::Uninitialized`].
-    pub(super) fn new(
+    pub fn new(
         logger_sender: Sender<RuntimeTaskEvent>,
         self_identifier: RuntimeTaskIdentifier,
         instructions: Arc<[ConcreteInstruction]>,
@@ -109,7 +109,7 @@ impl RuntimeTask {
     }
 
     /// Creates a [`RuntimeTask`] initialized at an explicit `instruction_pointer`.
-    pub(super) fn with_instruction_pointer(
+    pub fn with_instruction_pointer(
         logger_sender: Sender<RuntimeTaskEvent>,
         virtual_machine_identifier: RuntimeTaskIdentifier,
         instructions: Arc<[ConcreteInstruction]>,
@@ -141,7 +141,7 @@ impl RuntimeTask {
     /// - Unused by [`Scheduler`](crate::virtual_machine::scheduler::Scheduler),
     ///   which constructs child tasks directly via [`RuntimeTask::new`]; kept for
     ///   direct callers.
-    pub(super) fn call_function(
+    pub fn call_function(
         &self,
         virtual_machine_identifier: RuntimeTaskIdentifier,
         instruction_pointer: usize,
@@ -240,7 +240,7 @@ impl RuntimeTask {
 
     /// Runs instructions from the current `instruction_pointer` with no step or
     /// wall-clock budget until yielding or halting.
-    pub(super) fn run_until_yield(&mut self) -> Result<RuntimeTaskYield, RuntimeTaskTrap> {
+    pub fn run_until_yield(&mut self) -> Result<RuntimeTaskYield, RuntimeTaskTrap> {
         self.run_until_yield_with_budget(None, None)
     }
 
@@ -254,7 +254,7 @@ impl RuntimeTask {
     ///   required unless explicit early return or return values are needed.
     /// - Traps and budget overruns emit `Trap` and `ExecutionFinished` events
     ///   before returning `Err(trap)`.
-    pub(super) fn run_until_yield_with_budget(
+    pub fn run_until_yield_with_budget(
         &mut self,
         maximum_steps: Option<u64>,
         deadline: Option<Instant>,
@@ -264,6 +264,16 @@ impl RuntimeTask {
         let mut executed_steps: u64 = 0;
 
         while self.instruction_pointer < self.instructions.len() {
+            self.log(
+                RuntimeTaskLogLevel::State,
+                format!(
+                    "[{}] input_slots={:?} output_slots={:?} instruction_pointer={:?} instructions={:?}, slots={:?}",
+                    self.virtual_machine_identifier,
+                    self.input_slots, self.output_slots,
+                    self.instruction_pointer, self.instructions,
+                    self.slots
+                )
+            );
             if let Some(limit) = maximum_steps
                 && executed_steps >= limit
             {
@@ -342,7 +352,7 @@ impl RuntimeTask {
     /// # Assumptions
     /// - Caller's `instruction_pointer` currently points at the yielded
     ///   `DefinedCall` instruction.
-    pub(super) fn resume_call(
+    pub fn resume_call(
         &mut self,
         values: impl IntoIterator<Item = (Slot, Arc<RuntimeValue>)>,
     ) -> Result<(), RuntimeTaskTrap> {
@@ -359,12 +369,34 @@ impl RuntimeTask {
         &mut self,
         instruction: &ConcreteInstruction,
     ) -> Result<ExecutionResult, RuntimeTaskTrap> {
+        self.log(
+            RuntimeTaskLogLevel::Trace,
+            format!(
+                "[{}] Execute instruction at {}: {:?}",
+                self.virtual_machine_identifier, self.instruction_pointer, instruction
+            ),
+        );
+
         match instruction {
             Instruction::Bind {
                 slot,
                 type_name,
                 value,
             } => {
+                self.log(
+                    RuntimeTaskLogLevel::Debug,
+                    format!(
+                        "[{}] Bind Variable (slot={}, type={:?})",
+                        self.virtual_machine_identifier, slot, type_name
+                    ),
+                );
+                self.log(
+                    RuntimeTaskLogLevel::Trace,
+                    format!(
+                        "[{}] Bind Variable (slot={}, type={:?}, value={:?})",
+                        self.virtual_machine_identifier, slot, type_name, value
+                    ),
+                );
                 let parsed_value = parse_literal(type_name, value).ok_or_else(|| {
                     self.trap(TrapReason::VerifierBug("Type Mismatch".to_string()))
                 })?;
@@ -378,6 +410,13 @@ impl RuntimeTask {
                 output,
                 ..
             } => {
+                self.log(
+                    RuntimeTaskLogLevel::Info,
+                    format!(
+                        "[{}] Call Function (name={:?})",
+                        self.virtual_machine_identifier, function_name
+                    ),
+                );
                 let arguments = inputs
                     .iter()
                     .map(|slot| self.read(*slot))
@@ -390,7 +429,10 @@ impl RuntimeTask {
             Instruction::Jump { target_position } => {
                 self.log(
                     RuntimeTaskLogLevel::Debug,
-                    format!("Jump to {}", target_position),
+                    format!(
+                        "[{}] Jump to {}",
+                        self.virtual_machine_identifier, target_position
+                    ),
                 );
                 Ok(ExecutionResult::Goto(*target_position))
             }
@@ -410,20 +452,28 @@ impl RuntimeTask {
                 self.log(
                     RuntimeTaskLogLevel::Debug,
                     format!(
-                        "Jump positions. true: {}, false: {}",
-                        true_target_position, false_target_position
+                        "[{}] Jump positions. true: {}, false: {}",
+                        self.virtual_machine_identifier,
+                        true_target_position,
+                        false_target_position
                     ),
                 );
                 Ok(ExecutionResult::Goto(if boolean_value {
                     self.log(
                         RuntimeTaskLogLevel::Debug,
-                        format!("Jump to {}", true_target_position),
+                        format!(
+                            "[{}] Jump to {}",
+                            self.virtual_machine_identifier, true_target_position
+                        ),
                     );
                     *true_target_position
                 } else {
                     self.log(
                         RuntimeTaskLogLevel::Debug,
-                        format!("Jump to {}", false_target_position),
+                        format!(
+                            "[{}] Jump to {}",
+                            self.virtual_machine_identifier, false_target_position
+                        ),
                     );
                     *false_target_position
                 }))
@@ -833,8 +883,8 @@ impl RuntimeTask {
                         length: 0,
                     }));
                 }
-                let vector_value = vector_value.pop().unwrap();
-                Ok(Arc::new(RuntimeValue::Vector(vector_value)))
+                let (result_vector, _value) = vector_value.pop();
+                Ok(Arc::new(RuntimeValue::Vector(result_vector)))
             }
 
             Functions::IsSome => {
@@ -1173,28 +1223,40 @@ fn parse_literal(primitive_type: &PrimitiveType, lit: &Literal) -> Option<Runtim
 /// # Exclusions
 /// - Does not exit on individual `ExecutionFinished` events so multiple tasks
 ///   sharing a logger sender can complete within the same session.
-pub(super) struct Logger {
+/// - An unbounded channel can consume substantial memory if the receiver is not
+///   drained while tasks are producing detailed state and instruction logs.
+pub struct Logger {
     channel_receiver: Receiver<RuntimeTaskEvent>,
     verbose: bool,
 }
 
 impl Logger {
-    /// Creates a non-verbose [`Logger`] reading from `receiver`.
-    pub(super) fn new(receiver: Receiver<RuntimeTaskEvent>) -> Self {
+    /// Creates a verbose [`Logger`] reading from `receiver`.
+    pub fn new(receiver: Receiver<RuntimeTaskEvent>) -> Self {
         Self {
             channel_receiver: receiver,
-            verbose: false,
+            verbose: true,
         }
     }
 
+    /// Creates a logger backed by an unbounded channel so emitted events are not
+    /// dropped because a bounded queue filled up.
+    ///
+    /// Run the returned logger concurrently with VM execution to prevent its
+    /// queue from growing without bound.
+    pub fn channel() -> (Sender<RuntimeTaskEvent>, Self) {
+        let (sender, receiver) = unbounded();
+        (sender, Self::new(receiver))
+    }
+
     /// Enables or disables printing slot `StateChange` events.
-    pub(super) fn with_verbose(mut self, verbose: bool) -> Self {
+    pub fn with_verbose(mut self, verbose: bool) -> Self {
         self.verbose = verbose;
         self
     }
 
     /// Consumes and prints events until the channel closes.
-    pub(super) fn run(&self) {
+    pub fn run(&self) {
         while let Ok(event) = self.channel_receiver.recv() {
             match event.virtual_machine_event_kind {
                 RuntimeTaskEventKind::Log(l) => {
@@ -1206,6 +1268,7 @@ impl Logger {
                         _ => println!("{line}"),
                     }
                 }
+
                 RuntimeTaskEventKind::Trap(t) => {
                     eprintln!("[TRAP @ {}] {:?}", t.trapped_position, t.reason);
                 }
@@ -1218,5 +1281,54 @@ impl Logger {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod logger_tests {
+    use super::*;
+
+    #[test]
+    fn logger_channel_accepts_bursts_larger_than_a_bounded_queue() {
+        let (sender, logger) = Logger::channel();
+        assert!(logger.verbose);
+
+        for _ in 0..5_000 {
+            assert!(
+                sender
+                    .send(RuntimeTaskEvent {
+                        virtual_machine_identifier: 1,
+                        virtual_machine_event_kind: RuntimeTaskEventKind::ExecutionFinished,
+                    })
+                    .is_ok()
+            );
+        }
+
+        assert_eq!(logger.channel_receiver.len(), 5_000);
+    }
+
+    #[test]
+    fn runtime_task_emits_instruction_trace_events() {
+        let (sender, logger) = Logger::channel();
+        let mut task = RuntimeTask::new(
+            sender,
+            1,
+            Arc::from([Instruction::Jump { target_position: 1 }]),
+            Arc::new(DashMap::new()),
+            Arc::from([]),
+            0,
+        );
+
+        assert!(matches!(
+            task.run_until_yield(),
+            Ok(RuntimeTaskYield::Finished)
+        ));
+        assert!(logger.channel_receiver.try_iter().any(|event| matches!(
+            event.virtual_machine_event_kind,
+            RuntimeTaskEventKind::Log(RuntimeTaskLog {
+                message,
+                level: RuntimeTaskLogLevel::Trace,
+            }) if message.contains("Execute instruction at 0")
+        )));
     }
 }

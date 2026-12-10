@@ -71,6 +71,7 @@ impl<T: ?Sized, const COUNT: usize> Cursor<T, COUNT> {
                     continue;
                 }
 
+                // SAFETY: Cursor invariants keep the leaf index within its initialized prefix.
                 let value = unsafe { frame.node.leaf().values.get_unchecked(frame.index).clone() };
 
                 frame.index += 1;
@@ -83,6 +84,7 @@ impl<T: ?Sized, const COUNT: usize> Cursor<T, COUNT> {
                 continue;
             }
 
+            // SAFETY: Cursor invariants keep this branch index within its initialized children.
             let child = unsafe {
                 frame
                     .node
@@ -113,6 +115,7 @@ impl<T: ?Sized, const COUNT: usize> Cursor<T, COUNT> {
 
                 frame.index -= 1;
 
+                // SAFETY: The cursor decrements only from a nonzero index, which is in range.
                 let value = unsafe { frame.node.leaf().values.get_unchecked(frame.index).clone() };
 
                 return Some(value);
@@ -125,6 +128,7 @@ impl<T: ?Sized, const COUNT: usize> Cursor<T, COUNT> {
 
             frame.index -= 1;
 
+            // SAFETY: The cursor decrements only from a nonzero index, within initialized children.
             let child = unsafe {
                 frame
                     .node

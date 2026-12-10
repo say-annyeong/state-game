@@ -2,7 +2,7 @@
 mod tests {
     use std::sync::Arc;
 
-    use super::super::PersistentVector;
+    use super::super::{PersistentVector, PersistentVectorError};
 
     /// Verifies initial empty state invariants.
     #[test]
@@ -86,20 +86,25 @@ mod tests {
     #[test]
     fn test_pop() {
         let mut vector = PersistentVector::new();
-        for i in 0..15 {
+        for i in 0..70 {
             vector = vector.push(Arc::new(i));
         }
 
         let mut current = vector;
-        for i in (0..15).rev() {
+        for i in (0..70).rev() {
             assert_eq!(current.len(), i + 1);
             assert_eq!(*current.last().unwrap(), i);
-            current = current.pop().unwrap();
+            let (next, popped) = current.pop();
+            assert_eq!(popped.as_deref(), Some(&i));
+            assert_eq!(next.len(), i);
+            current = next;
         }
 
         assert_eq!(current.len(), 0);
         assert!(current.is_empty());
-        assert!(current.pop().is_none());
+        let (unchanged, popped) = current.pop();
+        assert!(popped.is_none());
+        assert_eq!(unchanged, current);
     }
 
     /// Verifies `truncate` and `clear` preserve the original version.
@@ -110,7 +115,7 @@ mod tests {
             vector = vector.push(Arc::new(i));
         }
 
-        let truncated = vector.truncate(10);
+        let truncated = vector.truncate(10).unwrap();
         assert_eq!(truncated.len(), 10);
         assert_eq!(vector.len(), 30);
 
@@ -142,14 +147,66 @@ mod tests {
             assert_eq!(*appended.get(i).unwrap(), i);
         }
 
-        let inserted = vec1.insert(2, 99);
+        let inserted = vec1.insert(2, 99).unwrap();
         assert_eq!(inserted.len(), 6);
         assert_eq!(*inserted.get(2).unwrap(), 99);
         assert_eq!(*inserted.get(3).unwrap(), 2);
 
-        let removed = inserted.remove(2);
+        let removed = inserted.remove(2).unwrap();
         assert_eq!(removed.len(), 5);
         assert_eq!(*removed.get(2).unwrap(), 2);
+    }
+
+    #[test]
+    fn test_index_operations_return_typed_errors() {
+        let vector: PersistentVector<i32> = (0..3).collect();
+        let expected = PersistentVectorError::IndexOutOfBounds { index: 3, len: 3 };
+
+        assert_eq!(vector.remove(3), Err(expected));
+        assert_eq!(vector.set(3, 10), Err(expected));
+        assert_eq!(
+            vector.truncate(4),
+            Err(PersistentVectorError::LengthOutOfBounds { length: 4, len: 3 })
+        );
+
+        let mut update_called = false;
+        assert_eq!(
+            vector.update(3, |_| {
+                update_called = true;
+                10
+            }),
+            Err(expected)
+        );
+        assert!(!update_called);
+
+        assert!(vector.insert(3, 10).is_ok());
+        assert_eq!(
+            vector.insert(4, 10),
+            Err(PersistentVectorError::IndexOutOfBounds { index: 4, len: 3 })
+        );
+    }
+
+    #[test]
+    fn test_bulk_build_at_radix_boundaries() {
+        for size in [0, 31, 32, 33, 1023, 1024, 1025, 32767, 32768, 32769] {
+            let vector: PersistentVector<_> = (0..size).collect();
+            assert_eq!(vector.len(), size);
+            assert_eq!(
+                vector.height(),
+                match size {
+                    0 => 0,
+                    1..=32 => 0,
+                    33..=1024 => 1,
+                    1025..=32768 => 2,
+                    _ => 3,
+                }
+            );
+            for index in [0, size / 2, size.saturating_sub(1)] {
+                if size > 0 {
+                    assert_eq!(*vector.get(index).unwrap(), index);
+                }
+            }
+        }
     }
 
     /// Verifies forward, reverse (`DoubleEndedIterator`), and `ExactSizeIterator` behavior.
@@ -206,41 +263,42 @@ mod tests {
             .collect();
         assert_eq!(*sorted_key.first().unwrap(), 1);
 
-        let sorted_cached: Vec<i32> = vector
+        let sorted_cached_len = vector
             .sort_by_cached_key(|&value| value.to_string())
             .iter()
-            .map(|value| *value)
-            .collect();
-        assert_eq!(sorted_cached.len(), nums.len());
+            .count();
+        assert_eq!(sorted_cached_len, nums.len());
     }
 }
 
 #[cfg(test)]
 mod stress_tests {
-    use std::sync::Arc;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     use super::super::PersistentVector;
 
     #[test]
     fn test_random_operations_against_vector() {
-        let mut persistent_vector = PersistentVector::new();
-        let mut vector = Vec::new();
-
-        let mut seed = 0x12345678u64;
-
         fn rand(seed: &mut u64) -> usize {
             *seed = seed
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
 
             (*seed >> 32) as usize
         }
+
+        let mut persistent_vector = PersistentVector::new();
+        let mut vector = Vec::new();
+        let mut seed = 0x1234_5678_u64;
 
         for _ in 0..10000 {
             match rand(&mut seed) % 5 {
                 // push
                 0 => {
-                    let value = rand(&mut seed) as i32;
+                    let value = i32::try_from(rand(&mut seed) % 1_000_000).unwrap();
 
                     persistent_vector = persistent_vector.push(Arc::new(value));
                     vector.push(value);
@@ -250,7 +308,7 @@ mod stress_tests {
                 1 => {
                     if !vector.is_empty() {
                         let index = rand(&mut seed) % vector.len();
-                        let value = rand(&mut seed) as i32;
+                        let value = i32::try_from(rand(&mut seed) % 1_000_000).unwrap();
 
                         persistent_vector = persistent_vector.set(index, value).unwrap();
                         vector[index] = value;
@@ -260,8 +318,9 @@ mod stress_tests {
                 // pop
                 2 => {
                     if !vector.is_empty() {
-                        persistent_vector = persistent_vector.pop().unwrap();
-                        vector.pop();
+                        let (next, popped) = persistent_vector.pop();
+                        assert_eq!(popped.as_deref(), vector.pop().as_ref());
+                        persistent_vector = next;
                     }
                 }
 
@@ -336,6 +395,89 @@ mod stress_tests {
     }
 
     #[test]
+    fn test_saved_versions_survive_mixed_operations() {
+        let mut current = PersistentVector::new();
+        let mut model = Vec::new();
+        let mut versions = Vec::new();
+
+        for value in 0..96 {
+            current = current.push(Arc::new(value));
+            model.push(value);
+
+            if value % 3 == 0 {
+                let index = model.len() / 2;
+                current = current.set(index, -value).unwrap();
+                model[index] = -value;
+            }
+
+            versions.push((current.clone(), model.clone()));
+        }
+
+        for (saved, expected) in versions {
+            assert_eq!(
+                saved.iter().map(|value| *value).collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn test_zero_sized_values() {
+        let vector: PersistentVector<()> = (0..100).map(|_| ()).collect();
+        assert_eq!(vector.len(), 100);
+        assert!(vector.iter().all(|value| *value == ()));
+
+        let (popped, value) = vector.pop();
+        assert_eq!(popped.len(), 99);
+        assert!(value.is_some());
+        assert_eq!(vector.len(), 100);
+    }
+
+    #[test]
+    fn test_cloning_vector_does_not_clone_elements() {
+        struct PanicOnClone;
+
+        impl Clone for PanicOnClone {
+            fn clone(&self) -> Self {
+                panic!("persistent vector cloning must share the element Arc");
+            }
+        }
+
+        let vector = PersistentVector::new().push(Arc::new(PanicOnClone));
+        let cloned = vector.clone();
+        assert_eq!(vector.len(), 1);
+        assert_eq!(cloned.len(), 1);
+    }
+
+    #[test]
+    fn test_values_are_dropped_exactly_once() {
+        struct DropTracked(Arc<AtomicUsize>);
+
+        impl Drop for DropTracked {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let mut vector = PersistentVector::new();
+        for _ in 0..64 {
+            vector = vector.push(Arc::new(DropTracked(dropped.clone())));
+        }
+
+        let snapshot = vector.clone();
+        let (popped_vector, popped_value) = vector.pop();
+        drop(vector);
+        drop(popped_vector);
+        assert_eq!(dropped.load(Ordering::SeqCst), 0);
+
+        drop(snapshot);
+        assert_eq!(dropped.load(Ordering::SeqCst), 63);
+        drop(popped_value);
+        assert_eq!(dropped.load(Ordering::SeqCst), 64);
+    }
+
+    #[test]
     fn test_set_does_not_mutate_previous_version() {
         let mut original = PersistentVector::new();
 
@@ -374,9 +516,7 @@ mod stress_tests {
 
         assert_eq!(iter.len(), 98);
 
-        let rest: Vec<_> = iter.map(|value| *value).collect();
-
-        assert_eq!(rest.len(), 98);
+        assert_eq!(iter.count(), 98);
     }
 
     #[test]

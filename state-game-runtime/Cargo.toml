@@ -16,3 +16,13 @@ criterion = "0.8.2"
 [[bench]]
 name = "persistent_vector_bench"
 harness = false
+
+[[bench]]
+name = "runtime_task_bench"
+path = "benches/runtime_task_bench/main.rs"
+harness = false
+
+[[bench]]
+name = "runtime_vs_native_bench"
+path = "benches/runtime_vs_native_bench/main.rs"
+harness = false

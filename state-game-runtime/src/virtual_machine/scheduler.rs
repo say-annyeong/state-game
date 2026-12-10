@@ -544,12 +544,12 @@ impl Scheduler {
         }
     }
 
-    /// Estimates total heap/slot memory usage in bytes across active tasks and
-    /// `global_memory` (`String`, `PersistentVector`, and wrapper overheads).
+    /// Estimates logical heap/slot usage across active tasks and `global_memory`.
     ///
     /// # Constraints
-    /// - Heuristic estimate rather than exact allocator RSS; shared `Arc` values
-    ///   referenced by multiple slots are counted per slot reference.
+    /// - This is a conservative logical charge, not allocator RSS or exact
+    ///   unique-allocation accounting. Shared values and persistent-vector
+    ///   elements are charged per slot/reference, so sharing may be overcounted.
     fn estimate_memory_usage(&self) -> u64 {
         const BYTES_PER_SLOT: u64 = 64;
         let task_bytes: u64 = self
@@ -565,10 +565,10 @@ impl Scheduler {
                     .chain(task.input_slots.iter())
                     .chain(task.output_slots.iter())
                     .map(|v| estimate_value_bytes(v))
-                    .sum();
+                    .fold(0, u64::saturating_add);
                 slot_overhead.saturating_add(value_bytes)
             })
-            .sum();
+            .fold(0, u64::saturating_add);
 
         let global_bytes: u64 = self
             .global_memory
@@ -580,7 +580,7 @@ impl Scheduler {
                     .saturating_add(identifier.0.len() as u64)
                     .saturating_add(estimate_value_bytes(entry.value()))
             })
-            .sum();
+            .fold(0, u64::saturating_add);
 
         task_bytes.saturating_add(global_bytes)
     }
@@ -594,7 +594,7 @@ fn estimate_value_bytes(value: &RuntimeValue) -> u64 {
         | RuntimeValue::Float(_)
         | RuntimeValue::Boolean(_)
         | RuntimeValue::Character(_) => 0,
-        RuntimeValue::String(s) => s.len() as u64,
+        RuntimeValue::String(s) => 32u64.saturating_add(s.len() as u64),
         RuntimeValue::Option(Some(inner)) => 16u64.saturating_add(estimate_value_bytes(inner)),
         RuntimeValue::Option(None) => 0,
         RuntimeValue::Result(Ok(inner)) | RuntimeValue::Result(Err(inner)) => {
@@ -602,7 +602,28 @@ fn estimate_value_bytes(value: &RuntimeValue) -> u64 {
         }
         RuntimeValue::Vector(vec) => vec
             .iter()
-            .map(|item| 32u64.saturating_add(estimate_value_bytes(&item)))
-            .sum(),
+            .map(|item| 64u64.saturating_add(estimate_value_bytes(&item)))
+            .fold(0, u64::saturating_add),
+    }
+}
+
+#[cfg(test)]
+mod memory_estimate_tests {
+    use super::*;
+    use crate::virtual_machine::types::persistent_vector::PersistentVector;
+
+    #[test]
+    fn persistent_vector_memory_charge_scales_with_logical_elements() {
+        let empty = RuntimeValue::Vector(PersistentVector::new());
+        let vector: PersistentVector<_> = (0..100).map(RuntimeValue::Integer).collect();
+        let populated = RuntimeValue::Vector(vector.clone());
+        let shared = RuntimeValue::Vector(vector);
+
+        assert_eq!(estimate_value_bytes(&empty), 0);
+        assert!(estimate_value_bytes(&populated) >= 6_400);
+        assert_eq!(
+            estimate_value_bytes(&populated),
+            estimate_value_bytes(&shared)
+        );
     }
 }

@@ -17,22 +17,23 @@ use super::{
         PrimitiveType, TypeExpression,
     },
 };
+use std::fmt::{Display, Formatter};
 
 /// Zero-based index into a task's contiguous local slot table.
-pub(super) type Slot = u64;
+pub type Slot = u64;
 /// Logical identifier of a user-defined function within a program.
-pub(super) type FunctionIdentifier = u64;
+pub type FunctionIdentifier = u64;
 /// Scheduler-assigned runtime execution context identifier.
-pub(super) type RuntimeTaskIdentifier = u64;
+pub type RuntimeTaskIdentifier = u64;
 
 /// Instruction stream parameterized by fully concrete [`ConcreteType`] arguments.
-pub(super) type ConcreteInstruction = Instruction<ConcreteType>;
+pub type ConcreteInstruction = Instruction<ConcreteType>;
 /// Pre-lowering instruction stream parameterized by [`TypeExpression`] arguments.
-pub(super) type ExpressionInstruction = Instruction<TypeExpression>;
+pub type ExpressionInstruction = Instruction<TypeExpression>;
 
 /// Sealed marker trait restricting [`Instruction`] type arguments to
 /// [`TypeExpression`] or [`ConcreteType`].
-pub(super) trait InstructionTypeMaker {}
+pub trait InstructionTypeMaker {}
 
 /// Low-level VM instruction executed by `RuntimeTask` and checked by the verifier.
 ///
@@ -46,9 +47,8 @@ pub(super) trait InstructionTypeMaker {}
 /// # Assumptions
 /// - All slot indices lie within the enclosing function's `slot_types` bounds
 ///   once verified.
-#[allow(private_bounds)]
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Instruction<Type: InstructionTypeMaker> {
+pub enum Instruction<Type: InstructionTypeMaker> {
     /// Writes a primitive literal value into `slot`.
     Bind {
         slot: Slot,
@@ -105,7 +105,7 @@ pub(super) enum Instruction<Type: InstructionTypeMaker> {
 
 /// Compile-time constant value embedded in [`Instruction::Bind`].
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Literal {
+pub enum Literal {
     Unit,
     Integer(i64),
     Float(f64),
@@ -192,7 +192,7 @@ fn generic_parameter(identifier: u64) -> GenericParameter {
 /// - `VectorGet`, `VectorPop`, `StringGetCharacter`, `DivInteger`, `RemInteger`,
 ///   `RemEuclidInteger`, and `Unwrap*` trap at runtime on domain/bounds failures.
 define_function_registry!(
-    pub(super) enum Functions;
+        pub enum Functions;
     pub(super) const FUNCTION_REGISTRY;
 
     AddInteger => {
@@ -491,7 +491,7 @@ define_function_registry!(
 /// - `WriteGlobalMemory` enforces `modification_namespace_list` write permissions.
 /// - `GetInputSlot` traps on out-of-bounds or `Uninitialized` entries.
 define_function_registry!(
-    pub(super) enum SpecialFunctions;
+        pub enum SpecialFunctions;
     pub(super) const SPECIAL_FUNCTIONS_REGISTRY;
 
     ReadGlobalMemory => {

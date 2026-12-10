@@ -631,10 +631,10 @@ fn ok_multiple_functions_preserved() {
 // InferenceError 케이스 — Err(AnalysisFailure { program: None, .. })
 // =============================================================================
 
-/// 슬롯 타입을 선언했지만 Bind/Call로도 추론 불가능한 슬롯 → UnresolvedSlotType.
+/// 슬롯 타입을 선언했지만 Bind/Call로도 추론 불가능한 슬롯 → UnresolvedSlot.
 #[test]
 fn inference_error_unresolved_slot_type() {
-    // slot_types에 Generic을 넣으면 TypeInference가 concrete로 변환 불가 → UnresolvedSlotType.
+    // slot_types에 Generic을 넣으면 TypeInference가 concrete로 변환 불가 → UnresolvedSlot.
     // slot_types에 Primitive를 넣으면 그 자체가 힌트가 되어 채워지므로,
     // 반드시 해석 불가한 Generic을 사용해야 한다.
     let generic_identifier = crate::virtual_machine::types::GenericIdentifier(99);
@@ -661,20 +661,20 @@ fn inference_error_unresolved_slot_type() {
     assert!(
         failure.inference_errors.iter().any(|error| matches!(
             error,
-            InferenceError::UnresolvedSlotType {
+            InferenceError::UnresolvedSlot {
                 function_identifier: 1,
                 slot: 0
             }
         )),
-        "expected UnresolvedSlotType(slot=0), got {:?}",
+        "expected UnresolvedSlot(slot=0), got {:?}",
         failure.inference_errors,
     );
 }
 
-/// input_types를 선언했지만 해당 슬롯이 추론되지 않는 경우 → UnresolvedInputType.
+/// input_types를 선언했지만 해당 슬롯이 추론되지 않는 경우 → UnresolvedInput.
 #[test]
 fn inference_error_unresolved_input_type() {
-    // input_types에 TypeExpression::Generic을 넣으면 concrete로 변환 불가 → UnresolvedInputType.
+    // input_types에 TypeExpression::Generic을 넣으면 concrete로 변환 불가 → UnresolvedInput.
     // Generic은 TypeInference가 BuiltIn 시그니처와 매칭해야 해석되는데,
     // 여기서는 아무 명령어도 없으므로 추론이 일어나지 않는다.
     let interner = GenericTypeInterner::new();
@@ -695,17 +695,17 @@ fn inference_error_unresolved_input_type() {
     assert!(
         failure.inference_errors.iter().any(|error| matches!(
             error,
-            InferenceError::UnresolvedInputType {
+            InferenceError::UnresolvedInput {
                 function_identifier: 1,
                 input: 0
             }
         )),
-        "expected UnresolvedInputType(input=0), got {:?}",
+        "expected UnresolvedInput(input=0), got {:?}",
         failure.inference_errors,
     );
 }
 
-/// output_types를 선언했지만 추론할 수 없는 경우 → UnresolvedOutputType.
+/// output_types를 선언했지만 추론할 수 없는 경우 → MissingOutput.
 #[test]
 fn inference_error_unresolved_output_type() {
     // output_types에 선언된 타입이 명령어나 ReturnDefinedCall에서 채워지지 않는다.
@@ -732,12 +732,12 @@ fn inference_error_unresolved_output_type() {
     assert!(
         failure.inference_errors.iter().any(|error| matches!(
             error,
-            InferenceError::UnresolvedOutputType {
+            InferenceError::MissingOutput {
                 function_identifier: 1,
                 output: 0
             }
         )),
-        "expected UnresolvedOutputType(output=0), got {:?}",
+        "expected MissingOutput(output=0), got {:?}",
         failure.inference_errors,
     );
 }

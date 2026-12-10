@@ -16,6 +16,7 @@
 #[macro_export]
 macro_rules! define_function_registry {
     (
+        $(#[$meta:meta])*
         $vis:vis enum $enum_name:ident;
         $vis_reg:vis const $registry_name:ident;
 
@@ -23,7 +24,7 @@ macro_rules! define_function_registry {
             $function_name:ident => $builder:tt
         ),* $(,)?
     ) => {
-        #[repr(usize)]
+        $(#[$meta])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         $vis enum $enum_name {
             $(

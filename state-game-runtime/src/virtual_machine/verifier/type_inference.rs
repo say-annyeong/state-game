@@ -34,15 +34,15 @@ type SlotMap = HashMap<u64, ConcreteType>;
 /// concrete type for a slot, input, or output.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum InferenceError {
-    UnresolvedSlotType {
+    UnresolvedSlot {
         function_identifier: FunctionIdentifier,
         slot: u64,
     },
-    UnresolvedInputType {
+    UnresolvedInput {
         function_identifier: FunctionIdentifier,
         input: usize,
     },
-    UnresolvedOutputType {
+    MissingOutput {
         function_identifier: FunctionIdentifier,
         output: usize,
     },
@@ -412,7 +412,7 @@ impl<'a> TypeInference<'a> {
             };
             for (slot, _) in metadata.slot_types.iter().enumerate() {
                 if !variant.slot_map.contains_key(&(slot as u64)) {
-                    inference_errors.push(InferenceError::UnresolvedSlotType {
+                    inference_errors.push(InferenceError::UnresolvedSlot {
                         function_identifier: metadata.function_identifier,
                         slot: slot as u64,
                     });
@@ -420,7 +420,7 @@ impl<'a> TypeInference<'a> {
             }
             for (input, _) in metadata.input_types.iter().enumerate() {
                 if !variant.slot_map.contains_key(&(input as u64)) {
-                    inference_errors.push(InferenceError::UnresolvedInputType {
+                    inference_errors.push(InferenceError::UnresolvedInput {
                         function_identifier: metadata.function_identifier,
                         input,
                     });
@@ -450,7 +450,7 @@ impl<'a> TypeInference<'a> {
                     })
                     .is_some();
                 if !direct && !returned {
-                    inference_errors.push(InferenceError::UnresolvedOutputType {
+                    inference_errors.push(InferenceError::MissingOutput {
                         function_identifier: metadata.function_identifier,
                         output,
                     });

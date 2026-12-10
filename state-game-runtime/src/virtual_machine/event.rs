@@ -16,15 +16,17 @@ use super::{
 ///
 /// # Contract
 /// - Tagged with the emitting task's `virtual_machine_identifier`.
-/// - Delivery is best-effort via non-blocking `try_send`; full or closed channels
-///   drop events without halting VM execution.
-pub(super) struct RuntimeTaskEvent {
-    pub(super) virtual_machine_identifier: RuntimeTaskIdentifier,
-    pub(super) virtual_machine_event_kind: RuntimeTaskEventKind,
+/// - Delivery is best-effort via non-blocking `try_send`; full or closed bounded
+/// channels may drop events without halting VM execution.
+/// [`Logger::channel`](crate::virtual_machine::runtime_task::Logger::channel)
+/// provides an unbounded channel for lossless delivery while its receiver remains alive.
+pub struct RuntimeTaskEvent {
+    pub virtual_machine_identifier: RuntimeTaskIdentifier,
+    pub virtual_machine_event_kind: RuntimeTaskEventKind,
 }
 
 /// Payload variants carried by [`RuntimeTaskEvent`].
-pub(super) enum RuntimeTaskEventKind {
+pub enum RuntimeTaskEventKind {
     Log(RuntimeTaskLog),
     Trap(RuntimeTaskTrap),
     StateChange(StateChange),
@@ -32,14 +34,14 @@ pub(super) enum RuntimeTaskEventKind {
 }
 
 /// Structured log message emitted during task execution.
-pub(super) struct RuntimeTaskLog {
-    pub(super) level: RuntimeTaskLogLevel,
-    pub(super) message: String,
+pub struct RuntimeTaskLog {
+    pub level: RuntimeTaskLogLevel,
+    pub message: String,
 }
 
 /// Severity or diagnostic category of a [`RuntimeTaskLog`].
 #[derive(Debug)]
-pub(super) enum RuntimeTaskLogLevel {
+pub enum RuntimeTaskLogLevel {
     Trace,
     Debug,
     Info,
@@ -55,9 +57,9 @@ pub(super) enum RuntimeTaskLogLevel {
 /// - `trapped_position` records the instruction pointer where the trap occurred
 ///   (or the caller's waiting `DefinedCall` instruction for propagated child traps).
 #[derive(Clone, Debug)]
-pub(super) struct RuntimeTaskTrap {
-    pub(super) trapped_position: usize,
-    pub(super) reason: TrapReason,
+pub struct RuntimeTaskTrap {
+    pub trapped_position: usize,
+    pub reason: TrapReason,
 }
 
 /// Runtime failure reasons that static verification either cannot rule out or
@@ -68,7 +70,7 @@ pub(super) struct RuntimeTaskTrap {
 /// `UninitializedSlotTrap`) from internal `VerifierBug` conditions that indicate
 /// unverified or corrupted bytecode reached the VM.
 #[derive(Clone, Debug)]
-pub(super) enum TrapReason {
+pub enum TrapReason {
     /// `UnwrapSome` on a `None` value.
     UnwrapNone,
     /// `UnwrapOk` on an `Err` value.
@@ -108,10 +110,10 @@ pub(super) enum TrapReason {
 }
 
 /// Slot mutation record emitted whenever `RuntimeTask::write` updates a slot.
-pub(super) struct StateChange {
-    pub(super) identifier: String,
-    pub(super) old: Option<Arc<RuntimeValue>>,
-    pub(super) new: Option<Arc<RuntimeValue>>,
+pub struct StateChange {
+    pub identifier: String,
+    pub old: Option<Arc<RuntimeValue>>,
+    pub new: Option<Arc<RuntimeValue>>,
 }
 
 /// Reserved message type representing an asynchronous cross-task call request.
@@ -153,7 +155,7 @@ impl RuntimeTaskCallEvent {
 /// - `Return`: explicitly returns values from `ReturnDefinedCall` (used for
 ///   early returns or returning explicit slot outputs).
 #[derive(Debug)]
-pub(super) enum RuntimeTaskYield {
+pub enum RuntimeTaskYield {
     Call {
         function_identifier: FunctionIdentifier,
         inputs: Vec<Arc<RuntimeValue>>,

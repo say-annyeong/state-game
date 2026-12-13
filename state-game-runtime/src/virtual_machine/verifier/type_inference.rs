@@ -14,7 +14,10 @@
 use std::{collections::HashMap, sync::Arc};
 
 use super::super::{
-    instruction::{ConcreteInstruction, ExpressionInstruction, FunctionIdentifier, Instruction},
+    instruction::{
+        ExpressionInstruction, FunctionIdentifier, Instruction, LoweredInstruction,
+        NotVerifiedInstruction,
+    },
     types::{
         ConcreteType, ConcreteTypeInterner, GenericIdentifier, GenericTypeInterner, PrimitiveType,
         TypeExpression,
@@ -387,7 +390,7 @@ impl<'a> TypeInference<'a> {
         mut self,
     ) -> Result<
         (
-            Vec<(ConcreteFunctionMetadata, Arc<[ConcreteInstruction]>)>,
+            Vec<(ConcreteFunctionMetadata, Arc<[LoweredInstruction]>)>,
             GenericTypeInterner,
             ConcreteTypeInterner,
         ),
@@ -461,7 +464,7 @@ impl<'a> TypeInference<'a> {
             return Err(inference_errors);
         }
 
-        let mut result: Vec<(ConcreteFunctionMetadata, Arc<[ConcreteInstruction]>)> = Vec::new();
+        let mut result: Vec<(ConcreteFunctionMetadata, Arc<[LoweredInstruction]>)> = Vec::new();
 
         for ((function_identifier, variants), (metadata, instructions)) in all_variants
             .iter()
@@ -488,9 +491,13 @@ impl<'a> TypeInference<'a> {
                     })
                     .collect();
 
-                let concrete_instructions: Arc<[ConcreteInstruction]> = instructions
+                let concrete_instructions: Arc<[LoweredInstruction]> = instructions
                     .iter()
-                    .map(|instruction| self.concretize_instruction(instruction, variant))
+                    .map(|instruction| {
+                        NotVerifiedInstruction::new(
+                            self.concretize_instruction(instruction, variant),
+                        )
+                    })
                     .collect();
 
                 result.push((
@@ -612,7 +619,7 @@ impl<'a> TypeInference<'a> {
                     function_name,
                     generic_arguments,
                     inputs,
-                    output,
+                    outputs,
                 } => {
                     if let Some(signature) = resolve_signature(
                         BuiltinFunction::Function(*function_name),
@@ -626,19 +633,19 @@ impl<'a> TypeInference<'a> {
                         if parameter_identifiers.is_empty() {
                             self.apply_concrete_signature(
                                 &signature.inputs,
-                                &signature.output,
+                                &signature.outputs,
                                 inputs,
-                                *output,
+                                outputs,
                                 slot_map,
                             );
                         } else {
                             self.try_apply_explicit(
                                 &parameter_identifiers,
                                 &signature.inputs,
-                                &signature.output,
+                                &signature.outputs,
                                 generic_arguments,
                                 inputs,
-                                *output,
+                                outputs,
                                 slot_map,
                             );
                         }
@@ -648,7 +655,7 @@ impl<'a> TypeInference<'a> {
                     function_name,
                     generic_arguments,
                     inputs,
-                    output,
+                    outputs,
                 } => {
                     if let Some(signature) = resolve_signature(
                         BuiltinFunction::Special(*function_name),
@@ -662,19 +669,19 @@ impl<'a> TypeInference<'a> {
                         if parameter_identifiers.is_empty() {
                             self.apply_concrete_signature(
                                 &signature.inputs,
-                                &signature.output,
+                                &signature.outputs,
                                 inputs,
-                                *output,
+                                outputs,
                                 slot_map,
                             );
                         } else {
                             self.try_apply_explicit(
                                 &parameter_identifiers,
                                 &signature.inputs,
-                                &signature.output,
+                                &signature.outputs,
                                 generic_arguments,
                                 inputs,
-                                *output,
+                                outputs,
                                 slot_map,
                             );
                         }
@@ -694,9 +701,9 @@ impl<'a> TypeInference<'a> {
     fn apply_concrete_signature(
         &mut self,
         signature_inputs: &[TypeExpression],
-        signature_output: &TypeExpression,
+        signature_outputs: &[TypeExpression],
         inputs: &[u64],
-        output: u64,
+        outputs: &[u64],
         slot_map: &mut SlotMap,
     ) {
         for (slot, expression_type) in inputs.iter().zip(signature_inputs.iter()) {
@@ -708,12 +715,14 @@ impl<'a> TypeInference<'a> {
                 slot_map.entry(*slot).or_insert(concrete_type);
             }
         }
-        if let Some(concrete_type) = try_concrete(
-            signature_output,
-            &self.generic_interner,
-            &mut self.concrete_interner,
-        ) {
-            slot_map.entry(output).or_insert(concrete_type);
+        for (slot, expression_type) in outputs.iter().zip(signature_outputs) {
+            if let Some(concrete_type) = try_concrete(
+                expression_type,
+                &self.generic_interner,
+                &mut self.concrete_interner,
+            ) {
+                slot_map.entry(*slot).or_insert(concrete_type);
+            }
         }
     }
 
@@ -722,10 +731,10 @@ impl<'a> TypeInference<'a> {
         &mut self,
         parameter_identifiers: &[GenericIdentifier],
         signature_inputs: &[TypeExpression],
-        signature_output: &TypeExpression,
+        signature_outputs: &[TypeExpression],
         explicit: &[TypeExpression],
         inputs: &[u64],
-        output: u64,
+        outputs: &[u64],
         slot_map: &mut SlotMap,
     ) {
         if explicit.is_empty() {
@@ -753,14 +762,16 @@ impl<'a> TypeInference<'a> {
                 slot_map.entry(*slot).or_insert(concrete_type);
             }
         }
-        if let Some(concrete_type) = substitute(
-            signature_output,
-            parameter_identifiers,
-            &assignments,
-            &self.generic_interner,
-            &mut self.concrete_interner,
-        ) {
-            slot_map.entry(output).or_insert(concrete_type);
+        for (slot, expression_type) in outputs.iter().zip(signature_outputs) {
+            if let Some(concrete_type) = substitute(
+                expression_type,
+                parameter_identifiers,
+                &assignments,
+                &self.generic_interner,
+                &mut self.concrete_interner,
+            ) {
+                slot_map.entry(*slot).or_insert(concrete_type);
+            }
         }
     }
 
@@ -776,7 +787,7 @@ impl<'a> TypeInference<'a> {
                         function_name,
                         generic_arguments,
                         inputs,
-                        output,
+                        outputs,
                     } => {
                         if let Some(signature) = resolve_signature(
                             BuiltinFunction::Function(*function_name),
@@ -791,10 +802,10 @@ impl<'a> TypeInference<'a> {
                                 self.infer_from_generic_signature(
                                     &parameter_identifiers,
                                     &signature.inputs,
-                                    &signature.output,
+                                    &signature.outputs,
                                     generic_arguments,
                                     inputs,
-                                    *output,
+                                    outputs,
                                     slot_map,
                                 );
                             }
@@ -804,7 +815,7 @@ impl<'a> TypeInference<'a> {
                         function_name,
                         generic_arguments,
                         inputs,
-                        output,
+                        outputs,
                     } => {
                         if let Some(signature) = resolve_signature(
                             BuiltinFunction::Special(*function_name),
@@ -819,10 +830,10 @@ impl<'a> TypeInference<'a> {
                                 self.infer_from_generic_signature(
                                     &parameter_identifiers,
                                     &signature.inputs,
-                                    &signature.output,
+                                    &signature.outputs,
                                     generic_arguments,
                                     inputs,
-                                    *output,
+                                    outputs,
                                     slot_map,
                                 );
                             }
@@ -857,10 +868,10 @@ impl<'a> TypeInference<'a> {
         &mut self,
         parameter_identifiers: &[GenericIdentifier],
         signature_inputs: &[TypeExpression],
-        signature_output: &TypeExpression,
+        signature_outputs: &[TypeExpression],
         explicit: &[TypeExpression],
         inputs: &[u64],
-        output: u64,
+        outputs: &[u64],
         slot_map: &mut SlotMap,
     ) {
         // Explicit generic arguments take priority (constraint 3)
@@ -868,10 +879,10 @@ impl<'a> TypeInference<'a> {
             self.try_apply_explicit(
                 parameter_identifiers,
                 signature_inputs,
-                signature_output,
+                signature_outputs,
                 explicit,
                 inputs,
-                output,
+                outputs,
                 slot_map,
             );
             return;
@@ -892,15 +903,17 @@ impl<'a> TypeInference<'a> {
                 );
             }
         }
-        if let Some(concrete_type) = slot_map.get(&output).cloned() {
-            infer_generics(
-                signature_output,
-                &concrete_type,
-                parameter_identifiers,
-                &mut assignments,
-                &self.generic_interner,
-                &self.concrete_interner,
-            );
+        for (slot, expression_type) in outputs.iter().zip(signature_outputs) {
+            if let Some(concrete_type) = slot_map.get(slot).cloned() {
+                infer_generics(
+                    expression_type,
+                    &concrete_type,
+                    parameter_identifiers,
+                    &mut assignments,
+                    &self.generic_interner,
+                    &self.concrete_interner,
+                );
+            }
         }
 
         // Fill remaining unknown slots using inferred assignments
@@ -917,16 +930,18 @@ impl<'a> TypeInference<'a> {
                 slot_map.insert(*slot, concrete_type);
             }
         }
-        if !slot_map.contains_key(&output)
-            && let Some(concrete_type) = substitute(
-                signature_output,
-                parameter_identifiers,
-                &assignments,
-                &self.generic_interner,
-                &mut self.concrete_interner,
-            )
-        {
-            slot_map.insert(output, concrete_type);
+        for (slot, expression_type) in outputs.iter().zip(signature_outputs) {
+            if !slot_map.contains_key(slot)
+                && let Some(concrete_type) = substitute(
+                    expression_type,
+                    parameter_identifiers,
+                    &assignments,
+                    &self.generic_interner,
+                    &mut self.concrete_interner,
+                )
+            {
+                slot_map.insert(*slot, concrete_type);
+            }
         }
     }
 
@@ -1010,7 +1025,7 @@ impl<'a> TypeInference<'a> {
         &mut self,
         instruction: &ExpressionInstruction,
         variant: &Variant,
-    ) -> ConcreteInstruction {
+    ) -> Instruction<ConcreteType> {
         match instruction {
             Instruction::Bind {
                 slot,
@@ -1025,7 +1040,7 @@ impl<'a> TypeInference<'a> {
                 function_name,
                 generic_arguments,
                 inputs,
-                output,
+                outputs,
             } => {
                 let signature = resolve_signature(
                     BuiltinFunction::Function(*function_name),
@@ -1041,9 +1056,9 @@ impl<'a> TypeInference<'a> {
                         &parameter_identifiers,
                         generic_arguments,
                         inputs,
-                        *output,
+                        outputs,
                         &signature.inputs,
-                        &signature.output,
+                        &signature.outputs,
                         &variant.slot_map,
                     )
                 } else {
@@ -1053,14 +1068,14 @@ impl<'a> TypeInference<'a> {
                     function_name: *function_name,
                     generic_arguments: concrete_generics.into_boxed_slice(),
                     inputs: inputs.clone(),
-                    output: *output,
+                    outputs: outputs.clone(),
                 }
             }
             Instruction::SpecialCall {
                 function_name,
                 generic_arguments,
                 inputs,
-                output,
+                outputs,
             } => {
                 let signature = resolve_signature(
                     BuiltinFunction::Special(*function_name),
@@ -1076,9 +1091,9 @@ impl<'a> TypeInference<'a> {
                         &parameter_identifiers,
                         generic_arguments,
                         inputs,
-                        *output,
+                        outputs,
                         &signature.inputs,
-                        &signature.output,
+                        &signature.outputs,
                         &variant.slot_map,
                     )
                 } else {
@@ -1088,7 +1103,7 @@ impl<'a> TypeInference<'a> {
                     function_name: *function_name,
                     generic_arguments: concrete_generics.into_boxed_slice(),
                     inputs: inputs.clone(),
-                    output: *output,
+                    outputs: outputs.clone(),
                 }
             }
             Instruction::DefinedCall {
@@ -1190,9 +1205,9 @@ impl<'a> TypeInference<'a> {
         parameter_identifiers: &[GenericIdentifier],
         explicit: &[TypeExpression],
         inputs: &[u64],
-        output: u64,
+        outputs: &[u64],
         signature_inputs: &[TypeExpression],
-        signature_output: &TypeExpression,
+        signature_outputs: &[TypeExpression],
         slot_map: &SlotMap,
     ) -> Vec<ConcreteType> {
         if parameter_identifiers.is_empty() {
@@ -1226,15 +1241,17 @@ impl<'a> TypeInference<'a> {
                 );
             }
         }
-        if let Some(concrete_type) = slot_map.get(&output).cloned() {
-            infer_generics(
-                signature_output,
-                &concrete_type,
-                parameter_identifiers,
-                &mut assignments,
-                &self.generic_interner,
-                &self.concrete_interner,
-            );
+        for (slot, expression_type) in outputs.iter().zip(signature_outputs) {
+            if let Some(concrete_type) = slot_map.get(slot).cloned() {
+                infer_generics(
+                    expression_type,
+                    &concrete_type,
+                    parameter_identifiers,
+                    &mut assignments,
+                    &self.generic_interner,
+                    &self.concrete_interner,
+                );
+            }
         }
 
         assignments

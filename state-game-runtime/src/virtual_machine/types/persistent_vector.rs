@@ -42,7 +42,7 @@ impl std::error::Error for PersistentVectorError {}
 
 /// Default 32-way persistent vector using structural sharing via `Arc`.
 pub struct PersistentVector<T: ?Sized> {
-    inner: InnerPersistentVector<T, NODE_CAPACITY>,
+    inner: PersistentVectorInner<T, NODE_CAPACITY>,
 }
 
 impl<T: ?Sized> PersistentVector<T> {
@@ -50,7 +50,7 @@ impl<T: ?Sized> PersistentVector<T> {
     #[inline]
     pub const fn new() -> Self {
         Self {
-            inner: InnerPersistentVector::new(),
+            inner: PersistentVectorInner::new(),
         }
     }
 
@@ -230,8 +230,8 @@ impl<T: Sized> PersistentVector<T> {
     }
 }
 
-impl<T: ?Sized> From<InnerPersistentVector<T, NODE_CAPACITY>> for PersistentVector<T> {
-    fn from(inner: InnerPersistentVector<T, NODE_CAPACITY>) -> Self {
+impl<T: ?Sized> From<PersistentVectorInner<T, NODE_CAPACITY>> for PersistentVector<T> {
+    fn from(inner: PersistentVectorInner<T, NODE_CAPACITY>) -> Self {
         Self { inner }
     }
 }
@@ -301,7 +301,7 @@ impl<T: Debug + ?Sized> Debug for PersistentVector<T> {
 ///
 /// # Exclusions
 /// - Does not implement `Serialize` / `Deserialize` directly.
-struct InnerPersistentVector<T: ?Sized, const CAPACITY: usize> {
+struct PersistentVectorInner<T: ?Sized, const CAPACITY: usize> {
     root: Option<Arc<Node<T, CAPACITY>>>,
     size: usize,
     height: usize,
@@ -350,7 +350,7 @@ enum Node<T: ?Sized, const COUNT: usize> {
     Leaf(LeafNode<T, COUNT>),
 }
 
-impl<T: ?Sized, const CAPACITY: usize> InnerPersistentVector<T, CAPACITY> {
+impl<T: ?Sized, const CAPACITY: usize> PersistentVectorInner<T, CAPACITY> {
     #[inline]
     pub const fn new() -> Self {
         Self {
@@ -735,7 +735,7 @@ impl<T: ?Sized, const CAPACITY: usize> InnerPersistentVector<T, CAPACITY> {
     }
 }
 
-impl<T: Sized, const CAPACITY: usize> InnerPersistentVector<T, CAPACITY> {
+impl<T: Sized, const CAPACITY: usize> PersistentVectorInner<T, CAPACITY> {
     pub fn set(&self, index: usize, value: T) -> Result<Self, PersistentVectorError> {
         if index >= self.size {
             return Err(PersistentVectorError::IndexOutOfBounds {
@@ -762,10 +762,12 @@ impl<T: Sized, const CAPACITY: usize> InnerPersistentVector<T, CAPACITY> {
     where
         F: FnOnce(&T) -> T,
     {
-        let old = self.get(index).ok_or(PersistentVectorError::IndexOutOfBounds {
-            index,
-            len: self.size,
-        })?;
+        let old = self
+            .get(index)
+            .ok_or(PersistentVectorError::IndexOutOfBounds {
+                index,
+                len: self.size,
+            })?;
 
         let new_value = Arc::new(f(&old));
 
@@ -1283,13 +1285,13 @@ impl<T: ?Sized, const COUNT: usize> Node<T, COUNT> {
     }
 }
 
-impl<T: ?Sized, const CAPACITY: usize> Default for InnerPersistentVector<T, CAPACITY> {
+impl<T: ?Sized, const CAPACITY: usize> Default for PersistentVectorInner<T, CAPACITY> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<T: ?Sized, const CAPACITY: usize> IntoIterator for &InnerPersistentVector<T, CAPACITY> {
+impl<T: ?Sized, const CAPACITY: usize> IntoIterator for &PersistentVectorInner<T, CAPACITY> {
     type Item = Arc<T>;
     type IntoIter = Iter<T, CAPACITY>;
 
@@ -1298,7 +1300,7 @@ impl<T: ?Sized, const CAPACITY: usize> IntoIterator for &InnerPersistentVector<T
     }
 }
 
-impl<T: ?Sized, const CAPACITY: usize> IntoIterator for InnerPersistentVector<T, CAPACITY> {
+impl<T: ?Sized, const CAPACITY: usize> IntoIterator for PersistentVectorInner<T, CAPACITY> {
     type Item = Arc<T>;
     type IntoIter = Iter<T, CAPACITY>;
 
@@ -1307,14 +1309,14 @@ impl<T: ?Sized, const CAPACITY: usize> IntoIterator for InnerPersistentVector<T,
     }
 }
 
-impl<T, const CAPACITY: usize> FromIterator<T> for InnerPersistentVector<T, CAPACITY> {
+impl<T, const CAPACITY: usize> FromIterator<T> for PersistentVectorInner<T, CAPACITY> {
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
         Self::from_arc_iter(iter.into_iter().map(Arc::new))
     }
 }
 
 impl<T: PartialEq + ?Sized, const CAPACITY: usize> PartialEq
-    for InnerPersistentVector<T, CAPACITY>
+    for PersistentVectorInner<T, CAPACITY>
 {
     fn eq(&self, other: &Self) -> bool {
         if self.size != other.size {
@@ -1333,9 +1335,9 @@ impl<T: PartialEq + ?Sized, const CAPACITY: usize> PartialEq
     }
 }
 
-impl<T: Eq + ?Sized, const CAPACITY: usize> Eq for InnerPersistentVector<T, CAPACITY> {}
+impl<T: Eq + ?Sized, const CAPACITY: usize> Eq for PersistentVectorInner<T, CAPACITY> {}
 
-impl<T: Debug + ?Sized, const CAPACITY: usize> Debug for InnerPersistentVector<T, CAPACITY> {
+impl<T: Debug + ?Sized, const CAPACITY: usize> Debug for PersistentVectorInner<T, CAPACITY> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let mut debug_list = f.debug_list();
 
@@ -1347,7 +1349,7 @@ impl<T: Debug + ?Sized, const CAPACITY: usize> Debug for InnerPersistentVector<T
     }
 }
 
-impl<T: ?Sized, const CAPACITY: usize> Clone for InnerPersistentVector<T, CAPACITY> {
+impl<T: ?Sized, const CAPACITY: usize> Clone for PersistentVectorInner<T, CAPACITY> {
     fn clone(&self) -> Self {
         Self {
             root: self.root.clone(),

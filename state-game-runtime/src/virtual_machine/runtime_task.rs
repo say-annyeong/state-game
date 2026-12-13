@@ -5,10 +5,10 @@
 //! yielding to the [`Scheduler`](crate::virtual_machine::scheduler::Scheduler) on
 //! user-defined calls or returns and trapping cleanly on runtime failures.
 
-use std::{ops::Deref, sync::Arc, time::Instant};
+use std::{sync::Arc, time::Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use dashmap::{DashMap, Entry, try_result::TryResult};
+use dashmap::DashMap;
 
 use state_game_core::{Identifier, Namespace};
 
@@ -18,10 +18,10 @@ use super::{
         RuntimeTaskTrap, RuntimeTaskYield, StateChange, TrapReason,
     },
     instruction::{
-        ConcreteInstruction, FunctionIdentifier, Functions, Instruction, Literal,
-        RuntimeTaskIdentifier, Slot, SpecialFunctions,
+        ConcreteInstruction, FUNCTION_REGISTRY, FunctionIdentifier, Functions, Instruction,
+        Literal, RuntimeTaskIdentifier, SPECIAL_FUNCTIONS_REGISTRY, Slot, SpecialFunctions,
     },
-    types::{PrimitiveType, RuntimeValue, persistent_vector::PersistentVector},
+    types::{PrimitiveType, RuntimeValue},
 };
 
 /// Single-step outcome produced internally by [`RuntimeTask::execute`].
@@ -181,7 +181,7 @@ impl RuntimeTask {
         })
     }
 
-    fn log(&self, level: RuntimeTaskLogLevel, message: impl Into<String>) {
+    pub(super) fn log(&self, level: RuntimeTaskLogLevel, message: impl Into<String>) {
         self.emit(RuntimeTaskEvent {
             virtual_machine_identifier: self.virtual_machine_identifier,
             virtual_machine_event_kind: RuntimeTaskEventKind::Log(RuntimeTaskLog {
@@ -191,7 +191,7 @@ impl RuntimeTask {
         });
     }
 
-    fn trap(&self, reason: TrapReason) -> RuntimeTaskTrap {
+    pub(super) fn trap(&self, reason: TrapReason) -> RuntimeTaskTrap {
         RuntimeTaskTrap {
             trapped_position: self.instruction_pointer,
             reason,
@@ -377,7 +377,7 @@ impl RuntimeTask {
             ),
         );
 
-        match instruction {
+        match instruction.as_instruction() {
             Instruction::Bind {
                 slot,
                 type_name,
@@ -407,7 +407,7 @@ impl RuntimeTask {
             Instruction::Call {
                 function_name,
                 inputs,
-                output,
+                outputs,
                 ..
             } => {
                 self.log(
@@ -421,8 +421,8 @@ impl RuntimeTask {
                     .iter()
                     .map(|slot| self.read(*slot))
                     .collect::<Result<Vec<_>, _>>()?;
-                let result = self.dispatch(*function_name, &arguments)?;
-                self.write(*output, result)?;
+                let results = self.dispatch(*function_name, &arguments)?;
+                self.write_outputs(outputs, results)?;
                 Ok(ExecutionResult::Advance)
             }
 
@@ -482,15 +482,15 @@ impl RuntimeTask {
             Instruction::SpecialCall {
                 function_name,
                 inputs,
-                output,
+                outputs,
                 ..
             } => {
                 let arguments = inputs
                     .iter()
                     .map(|slot| self.read(*slot))
                     .collect::<Result<Vec<_>, _>>()?;
-                let result = self.special_dispatch(*function_name, &arguments)?;
-                self.write(*output, result)?;
+                let results = self.special_dispatch(*function_name, &arguments)?;
+                self.write_outputs(outputs, results)?;
                 Ok(ExecutionResult::Advance)
             }
 
@@ -535,494 +535,32 @@ impl RuntimeTask {
         }
     }
 
+    fn write_outputs(
+        &mut self,
+        output_slots: &[Slot],
+        values: Vec<Arc<RuntimeValue>>,
+    ) -> Result<(), RuntimeTaskTrap> {
+        if output_slots.len() != values.len() {
+            return Err(self.trap(TrapReason::VerifierBug("Output count Mismatch".to_string())));
+        }
+        for (slot, value) in output_slots.iter().zip(values) {
+            self.write(*slot, value)?;
+        }
+        Ok(())
+    }
+
     /// Dispatches a pure built-in [`Functions`] operation against pre-read slot arguments.
     fn dispatch(
-        &self,
+        &mut self,
         function: Functions,
         arguments: &[Arc<RuntimeValue>],
-    ) -> Result<Arc<RuntimeValue>, RuntimeTaskTrap> {
-        match function {
-            Functions::AddInteger => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Integer(
-                    arguments[0].integer().wrapping_add(*arguments[1].integer()),
-                )))
-            }
-            Functions::SubInteger => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Integer(
-                    arguments[0].integer().wrapping_sub(*arguments[1].integer()),
-                )))
-            }
-            Functions::MulInteger => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Integer(
-                    arguments[0].integer().wrapping_mul(*arguments[1].integer()),
-                )))
-            }
-            Functions::DivInteger => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                let right_hand_side = arguments[1].integer();
-                if *right_hand_side == 0 {
-                    return Err(self.trap(TrapReason::DivisionByZero));
-                }
-                Ok(Arc::new(RuntimeValue::Integer(
-                    arguments[0].integer().wrapping_div(*right_hand_side),
-                )))
-            }
-            Functions::RemInteger => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                let right_hand_side = arguments[1].integer();
-                if *right_hand_side == 0 {
-                    return Err(self.trap(TrapReason::DivisionByZero));
-                }
-                Ok(Arc::new(RuntimeValue::Integer(
-                    arguments[0].integer().wrapping_rem(*right_hand_side),
-                )))
-            }
-            Functions::RemEuclidInteger => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                let right_hand_side = arguments[1].integer();
-                if *right_hand_side == 0 {
-                    return Err(self.trap(TrapReason::DivisionByZero));
-                }
-                Ok(Arc::new(RuntimeValue::Integer(
-                    arguments[0].integer().wrapping_rem_euclid(*right_hand_side),
-                )))
-            }
-            Functions::PowInteger => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                let base = arguments[0].integer();
-                let exponent = arguments[1].integer();
-                let exponent_unsigned = u32::try_from(*exponent).unwrap_or(0);
-                Ok(Arc::new(RuntimeValue::Integer(
-                    base.wrapping_pow(exponent_unsigned),
-                )))
-            }
-
-            Functions::AddFloat => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Float(
-                    arguments[0].float() + arguments[1].float(),
-                )))
-            }
-            Functions::SubFloat => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Float(
-                    arguments[0].float() - arguments[1].float(),
-                )))
-            }
-            Functions::MulFloat => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Float(
-                    arguments[0].float() * arguments[1].float(),
-                )))
-            }
-            Functions::DivFloat => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Float(
-                    arguments[0].float() / arguments[1].float(),
-                )))
-            }
-            Functions::PowFloat => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Float(
-                    arguments[0].float().powf(*arguments[1].float()),
-                )))
-            }
-
-            Functions::EqualInteger => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Boolean(
-                    arguments[0].integer() == arguments[1].integer(),
-                )))
-            }
-            Functions::NotEqualInteger => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Boolean(
-                    arguments[0].integer() != arguments[1].integer(),
-                )))
-            }
-            Functions::GreaterThanInteger => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Boolean(
-                    arguments[0].integer() > arguments[1].integer(),
-                )))
-            }
-            Functions::LessThanInteger => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Boolean(
-                    arguments[0].integer() < arguments[1].integer(),
-                )))
-            }
-
-            Functions::GreaterThanFloat => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Boolean(
-                    arguments[0].float() > arguments[1].float(),
-                )))
-            }
-            Functions::LessThanFloat => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Boolean(
-                    arguments[0].float() < arguments[1].float(),
-                )))
-            }
-
-            Functions::Not => {
-                if arguments.len() != 1 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Boolean(!arguments[0].boolean())))
-            }
-            Functions::And => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Boolean(
-                    *arguments[0].boolean() && *arguments[1].boolean(),
-                )))
-            }
-            Functions::Or => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Boolean(
-                    *arguments[0].boolean() || *arguments[1].boolean(),
-                )))
-            }
-            Functions::Xor => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Boolean(
-                    *arguments[0].boolean() ^ *arguments[1].boolean(),
-                )))
-            }
-
-            Functions::EqualString => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Boolean(
-                    arguments[0].string() == arguments[1].string(),
-                )))
-            }
-            Functions::StringLength => {
-                if arguments.len() != 1 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Integer(
-                    arguments[0].string().chars().count() as i64,
-                )))
-            }
-            Functions::StringGetCharacter => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                let string_value = arguments[0].string();
-                let index = arguments[1].integer();
-                let characters: Vec<char> = string_value.chars().collect();
-                let length = characters.len();
-                let character_index = usize::try_from(*index)
-                    .ok()
-                    .filter(|&character_index| character_index < length)
-                    .ok_or_else(|| {
-                        self.trap(TrapReason::StringIndexOutOfBounds {
-                            index: *index,
-                            length,
-                        })
-                    })?;
-                Ok(Arc::new(RuntimeValue::Character(
-                    characters[character_index],
-                )))
-            }
-
-            Functions::VectorGet => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                let vector_value = arguments[0].vector();
-                let index = arguments[1].integer();
-                let length = vector_value.len();
-                let vector_index = usize::try_from(*index)
-                    .ok()
-                    .filter(|&vector_index| vector_index < length)
-                    .ok_or_else(|| {
-                        self.trap(TrapReason::IndexOutOfBounds {
-                            index: *index,
-                            length,
-                        })
-                    })?;
-                vector_value.get(vector_index).ok_or_else(|| {
-                    self.trap(TrapReason::IndexOutOfBounds {
-                        index: *index,
-                        length,
-                    })
-                })
-            }
-
-            Functions::VectorNew => {
-                if !arguments.is_empty() {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Vector(PersistentVector::new())))
-            }
-
-            Functions::VectorPush => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                let vector_value = arguments[0].vector();
-                let vector_value = vector_value.push((arguments[1]).clone());
-                Ok(Arc::new(RuntimeValue::Vector(vector_value)))
-            }
-
-            Functions::VectorPop => {
-                if arguments.len() != 1 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                let vector_value = arguments[0].vector();
-                if vector_value.is_empty() {
-                    return Err(self.trap(TrapReason::IndexOutOfBounds {
-                        index: -1,
-                        length: 0,
-                    }));
-                }
-                let (result_vector, _value) = vector_value.pop();
-                Ok(Arc::new(RuntimeValue::Vector(result_vector)))
-            }
-
-            Functions::IsSome => {
-                if arguments.len() != 1 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Boolean(matches!(
-                    &*arguments[0],
-                    RuntimeValue::Option(Some(_))
-                ))))
-            }
-            Functions::IsNone => {
-                if arguments.len() != 1 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Boolean(matches!(
-                    &*arguments[0],
-                    RuntimeValue::Option(None)
-                ))))
-            }
-            Functions::IsOk => {
-                if arguments.len() != 1 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Boolean(matches!(
-                    &*arguments[0],
-                    RuntimeValue::Result(Ok(_))
-                ))))
-            }
-            Functions::IsErr => {
-                if arguments.len() != 1 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Boolean(matches!(
-                    &*arguments[0],
-                    RuntimeValue::Result(Err(_))
-                ))))
-            }
-
-            Functions::UnwrapSome => {
-                if arguments.len() != 1 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                match &*arguments[0] {
-                    RuntimeValue::Option(Some(inner)) => Ok(inner.clone()),
-                    RuntimeValue::Option(None) => Err(self.trap(TrapReason::UnwrapNone)),
-                    _ => Err(self.trap(TrapReason::VerifierBug("Type Mismatch".to_string()))),
-                }
-            }
-
-            Functions::UnwrapOk => {
-                if arguments.len() != 1 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                match &*arguments[0] {
-                    RuntimeValue::Result(Ok(inner)) => Ok(inner.clone()),
-                    RuntimeValue::Result(Err(_)) => Err(self.trap(TrapReason::UnwrapErrOnOk)),
-                    _ => Err(self.trap(TrapReason::VerifierBug("Type Mismatch".to_string()))),
-                }
-            }
-
-            Functions::UnwrapErr => {
-                if arguments.len() != 1 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                match &*arguments[0] {
-                    RuntimeValue::Result(Err(inner)) => Ok(inner.clone()),
-                    RuntimeValue::Result(Ok(_)) => Err(self.trap(TrapReason::UnwrapOkOnErr)),
-                    _ => Err(self.trap(TrapReason::VerifierBug("Type Mismatch".to_string()))),
-                }
-            }
-            Functions::StringCombine => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                let string1 = arguments[0].string();
-                let string2 = arguments[1].string();
-                let mut result = String::with_capacity(string1.len() + string2.len());
-                result.push_str(string1);
-                result.push_str(string2);
-                Ok(Arc::new(RuntimeValue::String(Arc::from(result))))
-            }
-            Functions::StringToInteger => {
-                if arguments.len() != 1 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                let string = arguments[0].string();
-                let parsed = string
-                    .parse::<i64>()
-                    .ok()
-                    .map(|value| Arc::new(RuntimeValue::Integer(value)));
-                Ok(Arc::new(RuntimeValue::Option(parsed)))
-            }
-            Functions::StringToFloat => {
-                if arguments.len() != 1 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                let string = arguments[0].string();
-                let parsed = string
-                    .parse::<f64>()
-                    .ok()
-                    .map(|value| Arc::new(RuntimeValue::Float(value)));
-                Ok(Arc::new(RuntimeValue::Option(parsed)))
-            }
-            Functions::StringToBoolean => {
-                if arguments.len() != 1 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                let string = arguments[0].string();
-                let parsed = string
-                    .parse::<bool>()
-                    .ok()
-                    .map(|value| Arc::new(RuntimeValue::Boolean(value)));
-                Ok(Arc::new(RuntimeValue::Option(parsed)))
-            }
-        }
+    ) -> Result<Vec<Arc<RuntimeValue>>, RuntimeTaskTrap> {
+        let Some(entry) = FUNCTION_REGISTRY.entries.get(function as usize) else {
+            return Err(self.trap(TrapReason::VerifierBug(
+                "Function registry index out of bounds".to_string(),
+            )));
+        };
+        (entry.function)(self, arguments)
     }
 
     /// Dispatches a privileged [`SpecialFunctions`] operation with access to
@@ -1036,165 +574,16 @@ impl RuntimeTask {
         &mut self,
         special_functions: SpecialFunctions,
         arguments: &[Arc<RuntimeValue>],
-    ) -> Result<Arc<RuntimeValue>, RuntimeTaskTrap> {
-        match special_functions {
-            SpecialFunctions::ReadGlobalMemory => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                let namespace = arguments[0].string();
-                let identifier = arguments[1].string();
-                let key = (Namespace(namespace.clone()), Identifier(identifier.clone()));
-                let value = match self.global_memory.try_get(&key) {
-                    TryResult::Present(value) => {
-                        RuntimeValue::Result(Ok(Arc::new(value.value().clone())))
-                    }
-                    TryResult::Absent => {
-                        self.log(
-                            RuntimeTaskLogLevel::Debug,
-                            "read to global memory empty space".to_string(),
-                        );
-                        RuntimeValue::Result(Err(Arc::new(RuntimeValue::String(Arc::from(
-                            "absent",
-                        )))))
-                    }
-                    TryResult::Locked => {
-                        self.log(
-                            RuntimeTaskLogLevel::Warn,
-                            "global memory is blocking is try read".to_string(),
-                        );
-                        RuntimeValue::Result(Err(Arc::new(RuntimeValue::String(Arc::from(
-                            "global memory is blocking",
-                        )))))
-                    }
-                };
-                Ok(Arc::new(value))
-            }
-
-            SpecialFunctions::WriteGlobalMemory => {
-                if arguments.len() != 3 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                let namespace = arguments[0].string();
-                if !self
-                    .modification_namespace_list
-                    .iter()
-                    .any(|allowed| allowed.0.as_ref() == namespace.as_ref())
-                {
-                    return Ok(Arc::new(RuntimeValue::Result(Err(Arc::new(
-                        RuntimeValue::String(Arc::from("permission denied")),
-                    )))));
-                }
-                let identifier = arguments[1].string();
-                let input = arguments[2].clone();
-                let key = (Namespace(namespace.clone()), Identifier(identifier.clone()));
-                let value = match self.global_memory.try_entry(key) {
-                    Some(Entry::Occupied(mut entry)) => {
-                        entry.insert(input.deref().clone());
-                        RuntimeValue::Result(Ok(Arc::new(RuntimeValue::Unit)))
-                    }
-                    Some(Entry::Vacant(entry)) => {
-                        entry.insert(input.deref().clone());
-                        RuntimeValue::Result(Ok(Arc::new(RuntimeValue::Unit)))
-                    }
-                    None => {
-                        self.log(
-                            RuntimeTaskLogLevel::Warn,
-                            "global memory is blocking is try write".to_string(),
-                        );
-                        RuntimeValue::Result(Err(Arc::new(RuntimeValue::String(Arc::from(
-                            "global memory is blocking",
-                        )))))
-                    }
-                };
-                Ok(Arc::new(value))
-            }
-
-            SpecialFunctions::GetInstructionPosition => {
-                if !arguments.is_empty() {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Integer(
-                    self.instruction_pointer as i64,
-                )))
-            }
-
-            SpecialFunctions::GetModificationNamespaceList => {
-                if !arguments.is_empty() {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                Ok(Arc::new(RuntimeValue::Vector(
-                    self.modification_namespace_list
-                        .iter()
-                        .map(|namespace| RuntimeValue::String(namespace.0.clone()))
-                        .collect(),
-                )))
-            }
-            SpecialFunctions::GetInputSlot => {
-                if arguments.len() != 1 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                let slot_index = *arguments[0].integer();
-                let value = usize::try_from(slot_index)
-                    .ok()
-                    .and_then(|index| self.input_slots.get(index).cloned())
-                    .ok_or_else(|| {
-                        self.trap(TrapReason::IndexOutOfBounds {
-                            index: slot_index,
-                            length: self.input_slots.len(),
-                        })
-                    })?;
-                if matches!(&*value, RuntimeValue::Uninitialized) {
-                    return Err(self.trap(TrapReason::UninitializedSlotTrap {
-                        slot: slot_index as Slot,
-                    }));
-                }
-                Ok(value)
-            }
-            SpecialFunctions::WriteOutputSlot => {
-                if arguments.len() != 2 {
-                    return Err(self.trap(TrapReason::VerifierBug(
-                        "Argument count Mismatch".to_string(),
-                    )));
-                }
-                let output_slot_index = *arguments[0].integer();
-                let value = arguments[1].clone();
-
-                if output_slot_index < 0 {
-                    return Ok(Arc::new(RuntimeValue::Result(Err(Arc::new(
-                        RuntimeValue::String(Arc::from("out of index")),
-                    )))));
-                }
-
-                let output_slot_index = output_slot_index as usize;
-
-                if output_slot_index > self.output_slots.len() {
-                    return Ok(Arc::new(RuntimeValue::Result(Err(Arc::new(
-                        RuntimeValue::String(Arc::from("out of index")),
-                    )))));
-                }
-
-                if output_slot_index == self.output_slots.len() {
-                    self.output_slots.push(value);
-                } else {
-                    self.output_slots[output_slot_index] = value;
-                }
-
-                Ok(Arc::new(RuntimeValue::Result(Ok(Arc::new(
-                    RuntimeValue::Unit,
-                )))))
-            }
-        }
+    ) -> Result<Vec<Arc<RuntimeValue>>, RuntimeTaskTrap> {
+        let Some(entry) = SPECIAL_FUNCTIONS_REGISTRY
+            .entries
+            .get(special_functions as usize)
+        else {
+            return Err(self.trap(TrapReason::VerifierBug(
+                "Function registry index out of bounds".to_string(),
+            )));
+        };
+        (entry.function)(self, arguments)
     }
 }
 
@@ -1286,6 +675,7 @@ impl Logger {
 
 #[cfg(test)]
 mod logger_tests {
+    use super::super::instruction::VerifiedInstruction;
     use super::*;
 
     #[test]
@@ -1313,7 +703,9 @@ mod logger_tests {
         let mut task = RuntimeTask::new(
             sender,
             1,
-            Arc::from([Instruction::Jump { target_position: 1 }]),
+            Arc::from([VerifiedInstruction::from_verified(Instruction::Jump {
+                target_position: 1,
+            })]),
             Arc::new(DashMap::new()),
             Arc::from([]),
             0,

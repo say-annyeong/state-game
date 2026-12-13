@@ -6,10 +6,14 @@ use dashmap::DashMap;
 use state_game_core::{Identifier, Namespace};
 use state_game_runtime::virtual_machine::{
     event::{RuntimeTaskEvent, RuntimeTaskYield},
-    instruction::{ConcreteInstruction, Slot},
+    instruction::{
+        ConcreteInstruction, Functions, Instruction, Literal, Slot, VerifiedInstruction,
+    },
     runtime_task::RuntimeTask,
-    types::{RuntimeValue, persistent_vector::PersistentVector},
+    types::{ConcreteType, RuntimeValue, persistent_vector::PersistentVector},
 };
+
+pub type BenchInstruction = Instruction<ConcreteType>;
 
 pub const BATCH_LEN: usize = 64;
 
@@ -41,7 +45,7 @@ pub fn make_global_memory(
     Arc::new(map)
 }
 
-pub fn make_task(instructions: Vec<ConcreteInstruction>, slots_size: usize) -> RuntimeTask {
+pub fn make_task(instructions: Vec<BenchInstruction>, slots_size: usize) -> RuntimeTask {
     make_task_with_env(
         instructions,
         slots_size,
@@ -52,7 +56,7 @@ pub fn make_task(instructions: Vec<ConcreteInstruction>, slots_size: usize) -> R
 }
 
 pub fn make_task_with_env(
-    instructions: Vec<ConcreteInstruction>,
+    instructions: Vec<BenchInstruction>,
     slots_size: usize,
     global_memory: Arc<DashMap<(Namespace, Identifier), RuntimeValue>>,
     modification_namespace_list: Arc<[Namespace]>,
@@ -61,18 +65,22 @@ pub fn make_task_with_env(
     RuntimeTask::new(
         logger_sender,
         1,
-        Arc::from(instructions),
+        Arc::from(verify_instructions(instructions)),
         global_memory,
         modification_namespace_list,
         slots_size,
     )
 }
 
-pub fn repeat_instruction(
-    instruction: ConcreteInstruction,
-    count: usize,
-) -> Vec<ConcreteInstruction> {
+pub fn repeat_instruction(instruction: BenchInstruction, count: usize) -> Vec<BenchInstruction> {
     std::iter::repeat_n(instruction, count).collect()
+}
+
+pub fn verify_instructions(instructions: Vec<BenchInstruction>) -> Vec<ConcreteInstruction> {
+    instructions
+        .into_iter()
+        .map(VerifiedInstruction::assume_verified)
+        .collect()
 }
 
 pub fn set_slot(task: &mut RuntimeTask, slot: Slot, value: RuntimeValue) {
@@ -111,11 +119,8 @@ pub fn assert_runs_finished(task: &mut RuntimeTask) {
 /// - 2: `Call` `LessThanInteger(0, 2) -> 3`
 /// - 3: `ConditionalJump(cond=3, true=1, false=4)`
 /// - 4: `Bind` slot 4 = 0 (halt landing pad)
-pub fn build_counter_loop_instructions(iterations: i64) -> Vec<ConcreteInstruction> {
-    use state_game_runtime::virtual_machine::{
-        instruction::{Functions, Instruction, Literal},
-        types::PrimitiveType,
-    };
+pub fn build_counter_loop_instructions(iterations: i64) -> Vec<BenchInstruction> {
+    use state_game_runtime::virtual_machine::types::PrimitiveType;
 
     vec![
         Instruction::Bind {
@@ -127,13 +132,13 @@ pub fn build_counter_loop_instructions(iterations: i64) -> Vec<ConcreteInstructi
             function_name: Functions::AddInteger,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 0,
+            outputs: vec![0],
         },
         Instruction::Call {
             function_name: Functions::LessThanInteger,
             generic_arguments: Box::new([]),
             inputs: vec![0, 2],
-            output: 3,
+            outputs: vec![3],
         },
         Instruction::ConditionalJump {
             condition: 3,

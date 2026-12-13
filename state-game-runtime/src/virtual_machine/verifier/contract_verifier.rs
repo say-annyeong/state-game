@@ -16,7 +16,8 @@ use std::sync::Arc;
 
 use super::super::{
     instruction::{
-        ConcreteInstruction, FunctionIdentifier, FunctionSignature, Instruction, Literal, Slot,
+        ConcreteInstruction, FunctionIdentifier, FunctionSignature, Instruction, Literal,
+        LoweredInstruction, Slot, VerifiedInstruction,
     },
     types::{
         ConcreteType, ConcreteTypeInterner, GenericTypeInterner, PrimitiveType, TypeExpression,
@@ -64,6 +65,11 @@ pub(crate) enum VerifyError {
         expected: usize,
         found: usize,
     },
+    OutputCountMismatch {
+        instruction_pointer: usize,
+        expected: usize,
+        found: usize,
+    },
     GenericArgumentCountMismatch {
         instruction_pointer: usize,
         expected: usize,
@@ -98,7 +104,7 @@ pub(crate) enum VerifyError {
 /// - `write_slot` marks destination slots initialized even after recording a
 ///   `TypeMismatch` so subsequent instructions can still be validated in one pass.
 pub(super) struct ContractVerifier {
-    functions: Arc<[(ConcreteFunctionMetadata, Arc<[ConcreteInstruction]>)]>,
+    functions: Arc<[(ConcreteFunctionMetadata, Arc<[LoweredInstruction]>)]>,
     /// Shared interner used to resolve nested [`TypeExpression`] IDs.
     generic_interner: GenericTypeInterner,
     /// Shared interner used to resolve nested [`ConcreteType`] IDs.
@@ -108,7 +114,7 @@ pub(super) struct ContractVerifier {
 impl ContractVerifier {
     /// Creates a [`ContractVerifier`] over lowered `functions` and their type interners.
     pub(super) fn new(
-        functions: Arc<[(ConcreteFunctionMetadata, Arc<[ConcreteInstruction]>)]>,
+        functions: Arc<[(ConcreteFunctionMetadata, Arc<[LoweredInstruction]>)]>,
         generic_interner: GenericTypeInterner,
         concrete_interner: ConcreteTypeInterner,
     ) -> Self {
@@ -120,12 +126,31 @@ impl ContractVerifier {
     }
 
     /// Checks every function body against its concrete metadata and returns all errors.
-    pub(super) fn verify(&self) -> Vec<VerifyError> {
+    pub(super) fn verify(
+        &self,
+    ) -> Result<Vec<(ConcreteFunctionMetadata, Arc<[ConcreteInstruction]>)>, Vec<VerifyError>> {
         let mut errors = Vec::new();
         for (metadata, instructions) in self.functions.iter() {
             self.verify_function(metadata, instructions, &mut errors);
         }
-        errors
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+
+        Ok(self
+            .functions
+            .iter()
+            .map(|(metadata, instructions)| {
+                let verified_instructions = instructions
+                    .iter()
+                    .cloned()
+                    .map(|instruction| {
+                        VerifiedInstruction::from_verified(instruction.into_instruction())
+                    })
+                    .collect::<Vec<_>>();
+                (metadata.clone(), Arc::from(verified_instructions))
+            })
+            .collect())
     }
 
     /// Performs a linear single-pass contract check over `instructions`.
@@ -137,7 +162,7 @@ impl ContractVerifier {
     fn verify_function(
         &self,
         metadata: &ConcreteFunctionMetadata,
-        instructions: &[ConcreteInstruction],
+        instructions: &[LoweredInstruction],
         errors: &mut Vec<VerifyError>,
     ) {
         let mut initialized = vec![false; metadata.slot_types.len()];
@@ -165,6 +190,7 @@ impl ContractVerifier {
         }
 
         for (instruction_pointer, instruction) in instructions.iter().enumerate() {
+            let instruction = instruction.as_instruction();
             match instruction {
                 Instruction::Bind {
                     slot,
@@ -190,7 +216,7 @@ impl ContractVerifier {
                     function_name,
                     generic_arguments,
                     inputs,
-                    output,
+                    outputs,
                 } => {
                     let mut temporary_interner = self.generic_interner.clone();
                     let signature = resolve_signature(
@@ -200,7 +226,7 @@ impl ContractVerifier {
                     .unwrap_or_else(|| FunctionSignature {
                         generics: vec![],
                         inputs: vec![],
-                        output: TypeExpression::Primitive(PrimitiveType::Unit),
+                        outputs: vec![TypeExpression::Primitive(PrimitiveType::Unit)],
                     });
                     self.verify_generic_count(
                         instruction_pointer,
@@ -219,38 +245,23 @@ impl ContractVerifier {
                         &temporary_interner,
                         errors,
                     );
-                    if let Some(output_type) = metadata.slot_types.get(*output as usize) {
-                        if !self.type_compatible(
-                            output_type,
-                            &signature.output,
-                            &signature.generics,
-                            generic_arguments,
-                            &temporary_interner,
-                        ) {
-                            errors.push(VerifyError::SignatureTypeMismatch {
-                                instruction_pointer,
-                                slot: *output,
-                                expected: signature.output.clone(),
-                                found: output_type.clone(),
-                            });
-                        }
-                        self.write_slot(
-                            metadata,
-                            &mut initialized,
-                            instruction_pointer,
-                            *output,
-                            output_type,
-                            errors,
-                        );
-                    } else {
-                        self.bad_slot(metadata, instruction_pointer, *output, errors);
-                    }
+                    self.verify_outputs(
+                        metadata,
+                        &mut initialized,
+                        instruction_pointer,
+                        outputs,
+                        &signature.outputs,
+                        &signature.generics,
+                        generic_arguments,
+                        &temporary_interner,
+                        errors,
+                    );
                 }
                 Instruction::SpecialCall {
                     function_name,
                     generic_arguments,
                     inputs,
-                    output,
+                    outputs,
                 } => {
                     let mut temporary_interner = self.generic_interner.clone();
                     let signature = resolve_signature(
@@ -260,7 +271,7 @@ impl ContractVerifier {
                     .unwrap_or_else(|| FunctionSignature {
                         generics: vec![],
                         inputs: vec![],
-                        output: TypeExpression::Primitive(PrimitiveType::Unit),
+                        outputs: vec![TypeExpression::Primitive(PrimitiveType::Unit)],
                     });
                     self.verify_generic_count(
                         instruction_pointer,
@@ -279,32 +290,17 @@ impl ContractVerifier {
                         &temporary_interner,
                         errors,
                     );
-                    if let Some(output_type) = metadata.slot_types.get(*output as usize) {
-                        if !self.type_compatible(
-                            output_type,
-                            &signature.output,
-                            &signature.generics,
-                            generic_arguments,
-                            &temporary_interner,
-                        ) {
-                            errors.push(VerifyError::SignatureTypeMismatch {
-                                instruction_pointer,
-                                slot: *output,
-                                expected: signature.output.clone(),
-                                found: output_type.clone(),
-                            });
-                        }
-                        self.write_slot(
-                            metadata,
-                            &mut initialized,
-                            instruction_pointer,
-                            *output,
-                            output_type,
-                            errors,
-                        );
-                    } else {
-                        self.bad_slot(metadata, instruction_pointer, *output, errors);
-                    }
+                    self.verify_outputs(
+                        metadata,
+                        &mut initialized,
+                        instruction_pointer,
+                        outputs,
+                        &signature.outputs,
+                        &signature.generics,
+                        generic_arguments,
+                        &temporary_interner,
+                        errors,
+                    );
                 }
                 Instruction::DefinedCall {
                     function_identifier,
@@ -430,7 +426,7 @@ impl ContractVerifier {
     fn find_function(
         &self,
         function_identifier: FunctionIdentifier,
-    ) -> Option<(&ConcreteFunctionMetadata, &[ConcreteInstruction])> {
+    ) -> Option<(&ConcreteFunctionMetadata, &[LoweredInstruction])> {
         self.functions
             .iter()
             .find(|(metadata, _)| metadata.function_identifier == function_identifier)
@@ -497,6 +493,57 @@ impl ContractVerifier {
                     found: found.clone(),
                 });
             }
+        }
+    }
+
+    fn verify_outputs(
+        &self,
+        metadata: &ConcreteFunctionMetadata,
+        initialized: &mut [bool],
+        instruction_pointer: usize,
+        outputs: &[Slot],
+        expected: &[TypeExpression],
+        generics: &[crate::virtual_machine::types::GenericParameter],
+        arguments: &[ConcreteType],
+        generic_interner: &GenericTypeInterner,
+        errors: &mut Vec<VerifyError>,
+    ) {
+        if outputs.len() != expected.len() {
+            errors.push(VerifyError::OutputCountMismatch {
+                instruction_pointer,
+                expected: expected.len(),
+                found: outputs.len(),
+            });
+        }
+        for (index, slot) in outputs.iter().enumerate() {
+            let Some(found) = metadata.slot_types.get(*slot as usize) else {
+                self.bad_slot(metadata, instruction_pointer, *slot, errors);
+                continue;
+            };
+            if let Some(expected_type) = expected.get(index)
+                && !self.type_compatible(
+                    found,
+                    expected_type,
+                    generics,
+                    arguments,
+                    generic_interner,
+                )
+            {
+                errors.push(VerifyError::SignatureTypeMismatch {
+                    instruction_pointer,
+                    slot: *slot,
+                    expected: expected_type.clone(),
+                    found: found.clone(),
+                });
+            }
+            self.write_slot(
+                metadata,
+                initialized,
+                instruction_pointer,
+                *slot,
+                found,
+                errors,
+            );
         }
     }
 

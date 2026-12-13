@@ -6,19 +6,20 @@ use dashmap::DashMap;
 use state_game_core::{Identifier, Namespace};
 use state_game_runtime::virtual_machine::{
     event::RuntimeTaskYield,
-    instruction::{ConcreteInstruction, Functions, Instruction, Literal, SpecialFunctions},
+    instruction::{Functions, Instruction, Literal, SpecialFunctions},
     types::{PrimitiveType, RuntimeValue},
 };
 
 use super::helpers::{
-    BATCH_LEN, assert_runs_finished, make_disconnected_sender, make_global_memory, make_int_vector,
-    make_namespaces, make_task, make_task_with_env, repeat_instruction, set_slot,
+    BATCH_LEN, BenchInstruction, assert_runs_finished, make_disconnected_sender,
+    make_global_memory, make_int_vector, make_namespaces, make_task, make_task_with_env,
+    repeat_instruction, set_slot,
 };
 
 fn bench_repeated_call(
     group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
     bench_name: &str,
-    instruction: ConcreteInstruction,
+    instruction: BenchInstruction,
     initial_slots: &[(u64, RuntimeValue)],
     slots_size: usize,
 ) {
@@ -110,7 +111,7 @@ fn bench_integer_arithmetic(criterion: &mut Criterion) {
             function_name,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         };
         bench_repeated_call(
             &mut group,
@@ -144,7 +145,7 @@ fn bench_float_arithmetic(criterion: &mut Criterion) {
             function_name,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         };
         bench_repeated_call(
             &mut group,
@@ -177,7 +178,7 @@ fn bench_comparisons(criterion: &mut Criterion) {
             function_name,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         };
         bench_repeated_call(
             &mut group,
@@ -201,7 +202,7 @@ fn bench_comparisons(criterion: &mut Criterion) {
             function_name,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         };
         bench_repeated_call(
             &mut group,
@@ -226,7 +227,7 @@ fn bench_boolean_logic(criterion: &mut Criterion) {
             function_name: Functions::Not,
             generic_arguments: Box::new([]),
             inputs: vec![0],
-            output: 2,
+            outputs: vec![2],
         },
         &[(0, RuntimeValue::Boolean(true))],
         3,
@@ -244,7 +245,7 @@ fn bench_boolean_logic(criterion: &mut Criterion) {
                 function_name,
                 generic_arguments: Box::new([]),
                 inputs: vec![0, 1],
-                output: 2,
+                outputs: vec![2],
             },
             &[
                 (0, RuntimeValue::Boolean(true)),
@@ -268,7 +269,7 @@ fn bench_string_operations(criterion: &mut Criterion) {
             function_name: Functions::EqualString,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         },
         &[
             (
@@ -290,7 +291,7 @@ fn bench_string_operations(criterion: &mut Criterion) {
             function_name: Functions::EqualString,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         },
         &[
             (
@@ -312,7 +313,7 @@ fn bench_string_operations(criterion: &mut Criterion) {
             function_name: Functions::StringLength,
             generic_arguments: Box::new([]),
             inputs: vec![0],
-            output: 1,
+            outputs: vec![1],
         },
         &[(
             0,
@@ -328,7 +329,7 @@ fn bench_string_operations(criterion: &mut Criterion) {
             function_name: Functions::StringLength,
             generic_arguments: Box::new([]),
             inputs: vec![0],
-            output: 1,
+            outputs: vec![1],
         },
         &[(
             0,
@@ -344,7 +345,7 @@ fn bench_string_operations(criterion: &mut Criterion) {
             function_name: Functions::StringGetCharacter,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         },
         &[
             (0, RuntimeValue::String(Arc::from("state_game_runtime_vm"))),
@@ -360,7 +361,7 @@ fn bench_string_operations(criterion: &mut Criterion) {
             function_name: Functions::StringCombine,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         },
         &[
             (0, RuntimeValue::String(Arc::from("state_game_"))),
@@ -376,7 +377,7 @@ fn bench_string_operations(criterion: &mut Criterion) {
             function_name: Functions::StringToInteger,
             generic_arguments: Box::new([]),
             inputs: vec![0],
-            output: 1,
+            outputs: vec![1],
         },
         &[(0, RuntimeValue::String(Arc::from("123456789")))],
         2,
@@ -389,7 +390,7 @@ fn bench_string_operations(criterion: &mut Criterion) {
             function_name: Functions::StringToInteger,
             generic_arguments: Box::new([]),
             inputs: vec![0],
-            output: 1,
+            outputs: vec![1],
         },
         &[(0, RuntimeValue::String(Arc::from("not_an_integer")))],
         2,
@@ -402,7 +403,7 @@ fn bench_string_operations(criterion: &mut Criterion) {
             function_name: Functions::StringToFloat,
             generic_arguments: Box::new([]),
             inputs: vec![0],
-            output: 1,
+            outputs: vec![1],
         },
         &[(0, RuntimeValue::String(Arc::from("123.456789")))],
         2,
@@ -415,7 +416,7 @@ fn bench_string_operations(criterion: &mut Criterion) {
             function_name: Functions::StringToFloat,
             generic_arguments: Box::new([]),
             inputs: vec![0],
-            output: 1,
+            outputs: vec![1],
         },
         &[(0, RuntimeValue::String(Arc::from("not_a_float")))],
         2,
@@ -428,7 +429,7 @@ fn bench_string_operations(criterion: &mut Criterion) {
             function_name: Functions::StringToBoolean,
             generic_arguments: Box::new([]),
             inputs: vec![0],
-            output: 1,
+            outputs: vec![1],
         },
         &[(0, RuntimeValue::String(Arc::from("true")))],
         2,
@@ -441,7 +442,7 @@ fn bench_string_operations(criterion: &mut Criterion) {
             function_name: Functions::StringToBoolean,
             generic_arguments: Box::new([]),
             inputs: vec![0],
-            output: 1,
+            outputs: vec![1],
         },
         &[(0, RuntimeValue::String(Arc::from("invalid_bool")))],
         2,
@@ -461,7 +462,7 @@ fn bench_vector_operations(criterion: &mut Criterion) {
             function_name: Functions::VectorNew,
             generic_arguments: Box::new([]),
             inputs: vec![],
-            output: 0,
+            outputs: vec![0],
         },
         &[],
         1,
@@ -474,7 +475,7 @@ fn bench_vector_operations(criterion: &mut Criterion) {
             function_name: Functions::VectorPush,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         },
         &[(0, make_int_vector(0)), (1, RuntimeValue::Integer(42))],
         3,
@@ -489,7 +490,7 @@ fn bench_vector_operations(criterion: &mut Criterion) {
             function_name: Functions::VectorPush,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         },
         &[(0, vec_1000.clone()), (1, RuntimeValue::Integer(42))],
         3,
@@ -502,7 +503,7 @@ fn bench_vector_operations(criterion: &mut Criterion) {
             function_name: Functions::VectorGet,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         },
         &[(0, vec_1000.clone()), (1, RuntimeValue::Integer(500))],
         3,
@@ -515,10 +516,10 @@ fn bench_vector_operations(criterion: &mut Criterion) {
             function_name: Functions::VectorPop,
             generic_arguments: Box::new([]),
             inputs: vec![0],
-            output: 1,
+            outputs: vec![1, 2],
         },
         &[(0, vec_1000)],
-        2,
+        3,
     );
 
     group.finish();
@@ -555,7 +556,7 @@ fn bench_option_and_result_operations(criterion: &mut Criterion) {
                 function_name,
                 generic_arguments: Box::new([]),
                 inputs: vec![0],
-                output: 1,
+                outputs: vec![1],
             },
             &[(0, input_val)],
             2,
@@ -578,7 +579,7 @@ fn bench_special_calls(criterion: &mut Criterion) {
                     function_name: SpecialFunctions::ReadGlobalMemory,
                     generic_arguments: Box::new([]),
                     inputs: vec![0, 1],
-                    output: 2,
+                    outputs: vec![2],
                 },
                 BATCH_LEN,
             ),
@@ -607,7 +608,7 @@ fn bench_special_calls(criterion: &mut Criterion) {
                     function_name: SpecialFunctions::ReadGlobalMemory,
                     generic_arguments: Box::new([]),
                     inputs: vec![0, 1],
-                    output: 2,
+                    outputs: vec![2],
                 },
                 BATCH_LEN,
             ),
@@ -637,7 +638,7 @@ fn bench_special_calls(criterion: &mut Criterion) {
                     function_name: SpecialFunctions::WriteGlobalMemory,
                     generic_arguments: Box::new([]),
                     inputs: vec![0, 1, 2],
-                    output: 3,
+                    outputs: vec![3],
                 },
                 BATCH_LEN,
             ),
@@ -669,7 +670,7 @@ fn bench_special_calls(criterion: &mut Criterion) {
                 function_name: SpecialFunctions::WriteGlobalMemory,
                 generic_arguments: Box::new([]),
                 inputs: vec![0, (2 + idx) as u64, 1],
-                output: (2 + BATCH_LEN) as u64,
+                outputs: vec![(2 + BATCH_LEN) as u64],
             });
         }
         let mut task = make_task_with_env(
@@ -719,7 +720,7 @@ fn bench_special_calls(criterion: &mut Criterion) {
                     function_name: SpecialFunctions::WriteGlobalMemory,
                     generic_arguments: Box::new([]),
                     inputs: vec![0, 1, 2],
-                    output: 3,
+                    outputs: vec![3],
                 },
                 BATCH_LEN,
             ),
@@ -749,7 +750,7 @@ fn bench_special_calls(criterion: &mut Criterion) {
             function_name: SpecialFunctions::GetInstructionPosition,
             generic_arguments: Box::new([]),
             inputs: vec![],
-            output: 0,
+            outputs: vec![0],
         },
         &[],
         1,
@@ -763,7 +764,7 @@ fn bench_special_calls(criterion: &mut Criterion) {
                     function_name: SpecialFunctions::GetModificationNamespaceList,
                     generic_arguments: Box::new([]),
                     inputs: vec![],
-                    output: 0,
+                    outputs: vec![0],
                 },
                 BATCH_LEN,
             ),
@@ -790,7 +791,7 @@ fn bench_special_calls(criterion: &mut Criterion) {
                     function_name: SpecialFunctions::GetInputSlot,
                     generic_arguments: Box::new([]),
                     inputs: vec![0],
-                    output: 1,
+                    outputs: vec![1],
                 },
                 BATCH_LEN,
             ),
@@ -816,7 +817,7 @@ fn bench_special_calls(criterion: &mut Criterion) {
                     function_name: SpecialFunctions::WriteOutputSlot,
                     generic_arguments: Box::new([]),
                     inputs: vec![0, 1],
-                    output: 2,
+                    outputs: vec![2],
                 },
                 BATCH_LEN,
             ),
@@ -843,7 +844,7 @@ fn bench_special_calls(criterion: &mut Criterion) {
                 function_name: SpecialFunctions::WriteOutputSlot,
                 generic_arguments: Box::new([]),
                 inputs: vec![(1 + idx) as u64, 0],
-                output: (1 + BATCH_LEN) as u64,
+                outputs: vec![(1 + BATCH_LEN) as u64],
             });
         }
         let mut task = make_task(instructions, BATCH_LEN + 2);
@@ -875,7 +876,7 @@ fn bench_special_calls(criterion: &mut Criterion) {
                     function_name: SpecialFunctions::WriteOutputSlot,
                     generic_arguments: Box::new([]),
                     inputs: vec![0, 1],
-                    output: 2,
+                    outputs: vec![2],
                 },
                 BATCH_LEN,
             ),
@@ -904,7 +905,7 @@ fn bench_control_flow_and_defined_calls(criterion: &mut Criterion) {
 
         // Jump chain: i -> i + 1 -> ... -> BATCH_LEN
         {
-            let instructions: Vec<ConcreteInstruction> = (0..BATCH_LEN)
+            let instructions: Vec<BenchInstruction> = (0..BATCH_LEN)
                 .map(|i| Instruction::Jump {
                     target_position: i + 1,
                 })
@@ -922,7 +923,7 @@ fn bench_control_flow_and_defined_calls(criterion: &mut Criterion) {
 
         // ConditionalJump (true branch)
         {
-            let instructions: Vec<ConcreteInstruction> = (0..BATCH_LEN)
+            let instructions: Vec<BenchInstruction> = (0..BATCH_LEN)
                 .map(|i| Instruction::ConditionalJump {
                     condition: 0,
                     true_target_position: i + 1,
@@ -943,7 +944,7 @@ fn bench_control_flow_and_defined_calls(criterion: &mut Criterion) {
 
         // ConditionalJump (false branch)
         {
-            let instructions: Vec<ConcreteInstruction> = (0..BATCH_LEN)
+            let instructions: Vec<BenchInstruction> = (0..BATCH_LEN)
                 .map(|i| Instruction::ConditionalJump {
                     condition: 0,
                     true_target_position: BATCH_LEN,

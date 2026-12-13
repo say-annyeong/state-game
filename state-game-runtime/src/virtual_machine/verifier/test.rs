@@ -170,13 +170,13 @@ fn ok_non_generic_builtin_calls() {
                 function_name: Functions::AddInteger,
                 generic_arguments: Box::new([]),
                 inputs: vec![0, 1],
-                output: 2,
+                outputs: vec![2],
             },
             Instruction::Call {
                 function_name: Functions::SubInteger,
                 generic_arguments: Box::new([]),
                 inputs: vec![0, 1],
-                output: 3,
+                outputs: vec![3],
             },
         ],
         GenericTypeInterner::new(),
@@ -210,7 +210,7 @@ fn ok_generic_vector_calls() {
                 function_name: Functions::VectorNew,
                 generic_arguments: Box::new([integer_expression()]),
                 inputs: vec![],
-                output: 0,
+                outputs: vec![0],
             },
             Instruction::Bind {
                 slot: 1,
@@ -226,13 +226,13 @@ fn ok_generic_vector_calls() {
                 function_name: Functions::VectorPush,
                 generic_arguments: Box::new([integer_expression()]),
                 inputs: vec![0, 1],
-                output: 0,
+                outputs: vec![0],
             },
             Instruction::Call {
                 function_name: Functions::VectorGet,
                 generic_arguments: Box::new([integer_expression()]),
                 inputs: vec![0, 2],
-                output: 3,
+                outputs: vec![3],
             },
         ],
         interner,
@@ -285,13 +285,13 @@ fn ok_special_global_memory() {
                 function_name: SpecialFunctions::WriteGlobalMemory,
                 generic_arguments: Box::new([integer_expression()]),
                 inputs: vec![0, 1, 2],
-                output: 3,
+                outputs: vec![3],
             },
             Instruction::SpecialCall {
                 function_name: SpecialFunctions::ReadGlobalMemory,
                 generic_arguments: Box::new([integer_expression()]),
                 inputs: vec![0, 1],
-                output: 4,
+                outputs: vec![4],
             },
         ],
         interner,
@@ -344,7 +344,7 @@ fn ok_defined_call_and_return() {
             function_name: Functions::AddInteger,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         },
         Instruction::ReturnDefinedCall {
             function_identifier: 2,
@@ -455,25 +455,25 @@ fn ok_option_functions() {
                 function_name: Functions::StringToInteger,
                 generic_arguments: Box::new([]),
                 inputs: vec![0],
-                output: 1,
+                outputs: vec![1],
             },
             Instruction::Call {
                 function_name: Functions::IsSome,
                 generic_arguments: Box::new([integer_expression()]),
                 inputs: vec![1],
-                output: 2,
+                outputs: vec![2],
             },
             Instruction::Call {
                 function_name: Functions::IsNone,
                 generic_arguments: Box::new([integer_expression()]),
                 inputs: vec![1],
-                output: 3,
+                outputs: vec![3],
             },
             Instruction::Call {
                 function_name: Functions::UnwrapSome,
                 generic_arguments: Box::new([integer_expression()]),
                 inputs: vec![1],
-                output: 4,
+                outputs: vec![4],
             },
         ],
         interner,
@@ -513,25 +513,25 @@ fn ok_result_functions() {
                 function_name: Functions::IsOk,
                 generic_arguments: Box::new([integer_expression(), string_expression()]),
                 inputs: vec![0],
-                output: 1,
+                outputs: vec![1],
             },
             Instruction::Call {
                 function_name: Functions::IsErr,
                 generic_arguments: Box::new([integer_expression(), string_expression()]),
                 inputs: vec![0],
-                output: 2,
+                outputs: vec![2],
             },
             Instruction::Call {
                 function_name: Functions::UnwrapOk,
                 generic_arguments: Box::new([integer_expression(), string_expression()]),
                 inputs: vec![0],
-                output: 3,
+                outputs: vec![3],
             },
             Instruction::Call {
                 function_name: Functions::UnwrapErr,
                 generic_arguments: Box::new([integer_expression(), string_expression()]),
                 inputs: vec![0],
-                output: 4,
+                outputs: vec![4],
             },
         ],
         interner,
@@ -912,7 +912,7 @@ fn verify_error_unbound_slot() {
                 function_name: Functions::AddInteger,
                 generic_arguments: Box::new([]),
                 inputs: vec![0, 1],
-                output: 2,
+                outputs: vec![2],
             }, // index 6
         ],
         GenericTypeInterner::new(),
@@ -942,7 +942,7 @@ fn verify_error_unbound_slot() {
                 function_name: Functions::AddInteger,
                 generic_arguments: Box::new([]),
                 inputs: vec![0, 1],
-                output: 2,
+                outputs: vec![2],
             },
         ],
         GenericTypeInterner::new(),
@@ -976,7 +976,7 @@ fn verify_error_argument_count_mismatch() {
                 function_name: Functions::AddInteger,
                 generic_arguments: Box::new([]),
                 inputs: vec![0],
-                output: 1,
+                outputs: vec![1],
             },
         ],
         GenericTypeInterner::new(),
@@ -996,6 +996,45 @@ fn verify_error_argument_count_mismatch() {
     );
 }
 
+/// OutputCountMismatch — Call에 넘기는 출력 슬롯 수가 시그니처와 다르다.
+#[test]
+fn verify_error_output_count_mismatch() {
+    let result = analyze_single(
+        1,
+        vec![],
+        vec![],
+        vec![],
+        vec![
+            Instruction::Bind {
+                slot: 0,
+                type_name: PrimitiveType::Integer,
+                value: Literal::Integer(1),
+            },
+            Instruction::Bind {
+                slot: 1,
+                type_name: PrimitiveType::Integer,
+                value: Literal::Integer(2),
+            },
+            Instruction::Call {
+                function_name: Functions::AddInteger,
+                generic_arguments: Box::new([]),
+                inputs: vec![0, 1],
+                outputs: vec![],
+            },
+        ],
+        GenericTypeInterner::new(),
+    );
+    let errors = result.unwrap_err().contract_errors;
+    assert!(errors.iter().any(|error| matches!(
+        error,
+        VerifyError::OutputCountMismatch {
+            expected: 1,
+            found: 0,
+            ..
+        }
+    )));
+}
+
 /// GenericArgumentCountMismatch — generic_arguments 수가 시그니처와 다르다.
 #[test]
 fn verify_error_generic_argument_count_mismatch() {
@@ -1011,7 +1050,7 @@ fn verify_error_generic_argument_count_mismatch() {
             function_name: Functions::VectorNew,
             generic_arguments: Box::new([integer_expression(), integer_expression()]), // 2개 (1개만 허용)
             inputs: vec![],
-            output: 0,
+            outputs: vec![0],
         }],
         interner,
     );
@@ -1054,7 +1093,7 @@ fn verify_error_signature_type_mismatch_input() {
                 function_name: Functions::AddInteger,
                 generic_arguments: Box::new([]),
                 inputs: vec![0, 1],
-                output: 2,
+                outputs: vec![2],
             },
         ],
         GenericTypeInterner::new(),
@@ -1412,7 +1451,7 @@ fn verify_error_multiple_errors_in_one_pass() {
                 function_name: Functions::AddInteger,
                 generic_arguments: Box::new([]),
                 inputs: vec![0],
-                output: 1,
+                outputs: vec![1],
             }, // 인수 1개 (2개 필요)
             Instruction::Jump {
                 target_position: 99,

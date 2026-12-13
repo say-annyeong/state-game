@@ -14,6 +14,7 @@ use state_game_runtime::virtual_machine::{
 use super::helpers::{
     BATCH_LEN, assert_runs_finished, build_counter_loop_instructions, make_disconnected_sender,
     make_global_memory, make_namespaces, make_task, make_task_with_env, set_slot,
+    verify_instructions,
 };
 
 #[inline(never)]
@@ -138,7 +139,7 @@ fn bench_fibonacci_vs_native(criterion: &mut Criterion) {
             function_name: Functions::LessThanInteger,
             generic_arguments: Box::new([]),
             inputs: vec![2, 3],
-            output: 6,
+            outputs: vec![6],
         },
         Instruction::ConditionalJump {
             condition: 6,
@@ -149,25 +150,25 @@ fn bench_fibonacci_vs_native(criterion: &mut Criterion) {
             function_name: Functions::AddInteger,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 5,
+            outputs: vec![5],
         },
         Instruction::Call {
             function_name: Functions::AddInteger,
             generic_arguments: Box::new([]),
             inputs: vec![1, 7],
-            output: 0,
+            outputs: vec![0],
         },
         Instruction::Call {
             function_name: Functions::AddInteger,
             generic_arguments: Box::new([]),
             inputs: vec![5, 7],
-            output: 1,
+            outputs: vec![1],
         },
         Instruction::Call {
             function_name: Functions::AddInteger,
             generic_arguments: Box::new([]),
             inputs: vec![2, 4],
-            output: 2,
+            outputs: vec![2],
         },
         Instruction::Jump { target_position: 3 },
         Instruction::Bind {
@@ -207,36 +208,36 @@ fn bench_function_call_vs_native(criterion: &mut Criterion) {
         });
 
         let parent_instructions: Arc<[ConcreteInstruction]> =
-            Arc::from(vec![Instruction::DefinedCall {
+            Arc::from(verify_instructions(vec![Instruction::DefinedCall {
                 function_identifier: 2,
                 generic_arguments: Box::new([]),
                 inputs: vec![0, 1, 2, 3],
                 outputs: vec![4],
-            }]);
-        let child_instructions: Arc<[ConcreteInstruction]> = Arc::from(vec![
+            }]));
+        let child_instructions: Arc<[ConcreteInstruction]> = Arc::from(verify_instructions(vec![
             Instruction::Call {
                 function_name: Functions::AddInteger,
                 generic_arguments: Box::new([]),
                 inputs: vec![0, 1],
-                output: 4,
+                outputs: vec![4],
             },
             Instruction::Call {
                 function_name: Functions::AddInteger,
                 generic_arguments: Box::new([]),
                 inputs: vec![4, 2],
-                output: 4,
+                outputs: vec![4],
             },
             Instruction::Call {
                 function_name: Functions::AddInteger,
                 generic_arguments: Box::new([]),
                 inputs: vec![4, 3],
-                output: 4,
+                outputs: vec![4],
             },
             Instruction::ReturnDefinedCall {
                 function_identifier: 2,
                 outputs: vec![4],
             },
-        ]);
+        ]));
 
         let mut parent = RuntimeTask::new(
             make_disconnected_sender(),
@@ -288,17 +289,17 @@ fn bench_function_call_vs_native(criterion: &mut Criterion) {
         });
 
         let caller_instructions: Arc<[ConcreteInstruction]> =
-            Arc::from(vec![Instruction::DefinedCall {
+            Arc::from(verify_instructions(vec![Instruction::DefinedCall {
                 function_identifier: 2,
                 generic_arguments: Box::new([]),
                 inputs: vec![0],
                 outputs: vec![1],
-            }]);
+            }]));
         let leaf_instructions: Arc<[ConcreteInstruction]> =
-            Arc::from(vec![Instruction::ReturnDefinedCall {
+            Arc::from(verify_instructions(vec![Instruction::ReturnDefinedCall {
                 function_identifier: 2,
                 outputs: vec![0],
-            }]);
+            }]));
 
         let mut root_task = make_task(
             vec![Instruction::DefinedCall {
@@ -433,7 +434,7 @@ fn bench_vector_build_and_sum_vs_native(criterion: &mut Criterion) {
                 function_name: Functions::VectorNew,
                 generic_arguments: Box::new([]),
                 inputs: vec![],
-                output: 0,
+                outputs: vec![0],
             },
             Instruction::Bind {
                 slot: 1,
@@ -449,7 +450,7 @@ fn bench_vector_build_and_sum_vs_native(criterion: &mut Criterion) {
                 function_name: Functions::LessThanInteger,
                 generic_arguments: Box::new([]),
                 inputs: vec![1, 3],
-                output: 4,
+                outputs: vec![4],
             },
             Instruction::ConditionalJump {
                 condition: 4,
@@ -460,13 +461,13 @@ fn bench_vector_build_and_sum_vs_native(criterion: &mut Criterion) {
                 function_name: Functions::VectorPush,
                 generic_arguments: Box::new([]),
                 inputs: vec![0, 1],
-                output: 0,
+                outputs: vec![0],
             },
             Instruction::Call {
                 function_name: Functions::AddInteger,
                 generic_arguments: Box::new([]),
                 inputs: vec![1, 2],
-                output: 1,
+                outputs: vec![1],
             },
             Instruction::Jump { target_position: 3 },
             Instruction::Bind {
@@ -478,7 +479,7 @@ fn bench_vector_build_and_sum_vs_native(criterion: &mut Criterion) {
                 function_name: Functions::LessThanInteger,
                 generic_arguments: Box::new([]),
                 inputs: vec![1, 3],
-                output: 4,
+                outputs: vec![4],
             },
             Instruction::ConditionalJump {
                 condition: 4,
@@ -489,19 +490,19 @@ fn bench_vector_build_and_sum_vs_native(criterion: &mut Criterion) {
                 function_name: Functions::VectorGet,
                 generic_arguments: Box::new([]),
                 inputs: vec![0, 1],
-                output: 6,
+                outputs: vec![6],
             },
             Instruction::Call {
                 function_name: Functions::AddInteger,
                 generic_arguments: Box::new([]),
                 inputs: vec![5, 6],
-                output: 5,
+                outputs: vec![5],
             },
             Instruction::Call {
                 function_name: Functions::AddInteger,
                 generic_arguments: Box::new([]),
                 inputs: vec![1, 2],
-                output: 1,
+                outputs: vec![1],
             },
             Instruction::Jump { target_position: 9 },
             Instruction::Bind {
@@ -564,31 +565,31 @@ fn bench_string_pipeline_vs_native(criterion: &mut Criterion) {
             function_name: Functions::StringToInteger,
             generic_arguments: Box::new([]),
             inputs: vec![0],
-            output: 4,
+            outputs: vec![4],
         });
         instructions.push(Instruction::Call {
             function_name: Functions::UnwrapSome,
             generic_arguments: Box::new([]),
             inputs: vec![4],
-            output: 5,
+            outputs: vec![5],
         });
         instructions.push(Instruction::Call {
             function_name: Functions::AddInteger,
             generic_arguments: Box::new([]),
             inputs: vec![5, 3],
-            output: 6,
+            outputs: vec![6],
         });
         instructions.push(Instruction::Call {
             function_name: Functions::StringCombine,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 7,
+            outputs: vec![7],
         });
         instructions.push(Instruction::Call {
             function_name: Functions::EqualString,
             generic_arguments: Box::new([]),
             inputs: vec![7, 2],
-            output: 8,
+            outputs: vec![8],
         });
     }
 
@@ -674,25 +675,25 @@ fn bench_global_state_rmw_vs_native(criterion: &mut Criterion) {
                 function_name: SpecialFunctions::ReadGlobalMemory,
                 generic_arguments: Box::new([]),
                 inputs: vec![0, 1],
-                output: 3,
+                outputs: vec![3],
             });
             instructions.push(Instruction::Call {
                 function_name: Functions::UnwrapOk,
                 generic_arguments: Box::new([]),
                 inputs: vec![3],
-                output: 4,
+                outputs: vec![4],
             });
             instructions.push(Instruction::Call {
                 function_name: Functions::AddInteger,
                 generic_arguments: Box::new([]),
                 inputs: vec![4, 2],
-                output: 4,
+                outputs: vec![4],
             });
             instructions.push(Instruction::SpecialCall {
                 function_name: SpecialFunctions::WriteGlobalMemory,
                 generic_arguments: Box::new([]),
                 inputs: vec![0, 1, 4],
-                output: 5,
+                outputs: vec![5],
             });
         }
 
@@ -729,7 +730,7 @@ fn bench_error_path_vs_native(criterion: &mut Criterion) {
             function_name: Functions::DivInteger,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         }],
         3,
     );

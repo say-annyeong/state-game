@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use super::super::{
-    instruction::{ConcreteInstruction, ExpressionInstruction},
+    instruction::{ConcreteInstruction, ExpressionInstruction, LoweredInstruction},
     types::{ConcreteTypeInterner, GenericTypeInterner},
     verifier::{
         contract_verifier::{ContractVerifier, VerifyError},
@@ -25,6 +25,7 @@ use super::super::{
 /// Verified or lowered program table pairing concrete function metadata with
 /// its instruction slice.
 pub(super) type ConcreteProgram = Arc<[(ConcreteFunctionMetadata, Arc<[ConcreteInstruction]>)]>;
+type LoweredProgram = Arc<[(ConcreteFunctionMetadata, Arc<[LoweredInstruction]>)]>;
 
 /// Lowered program bundled with the interners required to interpret nested types.
 ///
@@ -38,6 +39,13 @@ pub(crate) struct AnalyzedProgram {
     pub(crate) concrete_interner: ConcreteTypeInterner,
 }
 
+#[derive(Debug)]
+pub(crate) struct UnverifiedProgram {
+    functions: LoweredProgram,
+    generic_interner: GenericTypeInterner,
+    concrete_interner: ConcreteTypeInterner,
+}
+
 /// Failure payload pairing any partially lowered program with inference or contract diagnostics.
 ///
 /// # Contract
@@ -45,7 +53,7 @@ pub(crate) struct AnalyzedProgram {
 ///   `contract_errors` is non-empty.
 #[derive(Debug)]
 pub(crate) struct AnalysisFailure {
-    pub(crate) program: Option<AnalyzedProgram>,
+    pub(crate) program: Option<UnverifiedProgram>,
     pub(crate) inference_errors: Vec<InferenceError>,
     pub(crate) contract_errors: Vec<VerifyError>,
 }
@@ -74,25 +82,27 @@ pub(crate) fn analyze(
                 });
             }
         };
-    let program = AnalyzedProgram {
+    let unverified_program = UnverifiedProgram {
         functions: Arc::from(functions),
         generic_interner,
         concrete_interner,
     };
 
     let verifier = ContractVerifier::new(
-        program.functions.clone(),
-        program.generic_interner.clone(),
-        program.concrete_interner.clone(),
+        unverified_program.functions.clone(),
+        unverified_program.generic_interner.clone(),
+        unverified_program.concrete_interner.clone(),
     );
-    let errors = verifier.verify();
-    if errors.is_empty() {
-        Ok(program)
-    } else {
-        Err(AnalysisFailure {
-            program: Some(program),
+    match verifier.verify() {
+        Ok(functions) => Ok(AnalyzedProgram {
+            functions: Arc::from(functions),
+            generic_interner: unverified_program.generic_interner,
+            concrete_interner: unverified_program.concrete_interner,
+        }),
+        Err(contract_errors) => Err(AnalysisFailure {
+            program: Some(unverified_program),
             inference_errors: Vec::new(),
-            contract_errors: errors,
-        })
+            contract_errors,
+        }),
     }
 }

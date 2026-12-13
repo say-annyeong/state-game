@@ -5,20 +5,20 @@ use dashmap::try_result::TryResult;
 
 use state_game_core::{Identifier, Namespace};
 use state_game_runtime::virtual_machine::{
-    instruction::{ConcreteInstruction, Functions, Instruction, Literal, SpecialFunctions},
+    instruction::{Functions, Instruction, Literal, SpecialFunctions},
     types::{PrimitiveType, RuntimeValue},
 };
 
 use super::helpers::{
-    BATCH_LEN, assert_runs_finished, make_disconnected_sender, make_global_memory,
-    make_int_persistent_vector, make_namespaces, make_task, make_task_with_env, repeat_instruction,
-    set_slot,
+    BATCH_LEN, BenchInstruction, assert_runs_finished, make_disconnected_sender,
+    make_global_memory, make_int_persistent_vector, make_namespaces, make_task, make_task_with_env,
+    repeat_instruction, set_slot,
 };
 
 fn compare_instruction_batch<F>(
     criterion: &mut Criterion,
     group_name: &str,
-    instruction: ConcreteInstruction,
+    instruction: BenchInstruction,
     initial_slots: &[(u64, RuntimeValue)],
     slots_size: usize,
     mut native_batch: F,
@@ -115,7 +115,7 @@ fn bench_int_arithmetic_vs_native(criterion: &mut Criterion) {
             function_name: Functions::AddInteger,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         },
         &[
             (0, RuntimeValue::Integer(123_456)),
@@ -138,7 +138,7 @@ fn bench_int_arithmetic_vs_native(criterion: &mut Criterion) {
             function_name: Functions::SubInteger,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         },
         &[
             (0, RuntimeValue::Integer(123_456)),
@@ -161,7 +161,7 @@ fn bench_int_arithmetic_vs_native(criterion: &mut Criterion) {
             function_name: Functions::MulInteger,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         },
         &[
             (0, RuntimeValue::Integer(123_456)),
@@ -184,7 +184,7 @@ fn bench_int_arithmetic_vs_native(criterion: &mut Criterion) {
             function_name: Functions::DivInteger,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         },
         &[
             (0, RuntimeValue::Integer(123_456_789)),
@@ -212,7 +212,7 @@ fn bench_int_arithmetic_vs_native(criterion: &mut Criterion) {
             function_name: Functions::RemEuclidInteger,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         },
         &[
             (0, RuntimeValue::Integer(-123_456_789)),
@@ -240,7 +240,7 @@ fn bench_int_arithmetic_vs_native(criterion: &mut Criterion) {
             function_name: Functions::PowInteger,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         },
         &[
             (0, RuntimeValue::Integer(3)),
@@ -266,7 +266,7 @@ fn bench_float_and_logic_vs_native(criterion: &mut Criterion) {
             function_name: Functions::AddFloat,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         },
         &[
             (0, RuntimeValue::Float(123.456)),
@@ -289,7 +289,7 @@ fn bench_float_and_logic_vs_native(criterion: &mut Criterion) {
             function_name: Functions::DivFloat,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         },
         &[
             (0, RuntimeValue::Float(123.456)),
@@ -312,7 +312,7 @@ fn bench_float_and_logic_vs_native(criterion: &mut Criterion) {
             function_name: Functions::PowFloat,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         },
         &[
             (0, RuntimeValue::Float(123.456)),
@@ -335,7 +335,7 @@ fn bench_float_and_logic_vs_native(criterion: &mut Criterion) {
             function_name: Functions::LessThanInteger,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         },
         &[
             (0, RuntimeValue::Integer(100)),
@@ -358,7 +358,7 @@ fn bench_float_and_logic_vs_native(criterion: &mut Criterion) {
             function_name: Functions::And,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         },
         &[
             (0, RuntimeValue::Boolean(true)),
@@ -385,7 +385,7 @@ fn bench_string_vs_native(criterion: &mut Criterion) {
             function_name: Functions::EqualString,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         },
         &[
             (0, RuntimeValue::String(s1.clone())),
@@ -409,7 +409,7 @@ fn bench_string_vs_native(criterion: &mut Criterion) {
             function_name: Functions::StringLength,
             generic_arguments: Box::new([]),
             inputs: vec![0],
-            output: 1,
+            outputs: vec![1],
         },
         &[(0, RuntimeValue::String(utf8_str.clone()))],
         2,
@@ -429,7 +429,7 @@ fn bench_string_vs_native(criterion: &mut Criterion) {
             function_name: Functions::StringGetCharacter,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         },
         &[
             (0, RuntimeValue::String(char_str.clone())),
@@ -454,7 +454,7 @@ fn bench_string_vs_native(criterion: &mut Criterion) {
             function_name: Functions::StringCombine,
             generic_arguments: Box::new([]),
             inputs: vec![0, 1],
-            output: 2,
+            outputs: vec![2],
         },
         &[
             (0, RuntimeValue::String(part_a.clone())),
@@ -482,7 +482,7 @@ fn bench_string_vs_native(criterion: &mut Criterion) {
             function_name: Functions::StringToInteger,
             generic_arguments: Box::new([]),
             inputs: vec![0],
-            output: 1,
+            outputs: vec![1],
         },
         &[(0, RuntimeValue::String(num_str.clone()))],
         2,
@@ -532,7 +532,7 @@ fn bench_vector_and_wrapper_vs_native(criterion: &mut Criterion) {
                     function_name: Functions::VectorPush,
                     generic_arguments: Box::new([]),
                     inputs: vec![0, 1],
-                    output: 2,
+                    outputs: vec![2],
                 },
                 BATCH_LEN,
             ),
@@ -585,7 +585,7 @@ fn bench_vector_and_wrapper_vs_native(criterion: &mut Criterion) {
                     function_name: Functions::VectorGet,
                     generic_arguments: Box::new([]),
                     inputs: vec![0, 1],
-                    output: 2,
+                    outputs: vec![2],
                 },
                 BATCH_LEN,
             ),
@@ -613,7 +613,7 @@ fn bench_vector_and_wrapper_vs_native(criterion: &mut Criterion) {
             function_name: Functions::UnwrapSome,
             generic_arguments: Box::new([]),
             inputs: vec![0],
-            output: 1,
+            outputs: vec![1],
         },
         &[(
             0,
@@ -662,7 +662,7 @@ fn bench_special_calls_vs_native(criterion: &mut Criterion) {
                     function_name: SpecialFunctions::ReadGlobalMemory,
                     generic_arguments: Box::new([]),
                     inputs: vec![0, 1],
-                    output: 2,
+                    outputs: vec![2],
                 },
                 BATCH_LEN,
             ),
@@ -717,7 +717,7 @@ fn bench_special_calls_vs_native(criterion: &mut Criterion) {
                     function_name: SpecialFunctions::WriteGlobalMemory,
                     generic_arguments: Box::new([]),
                     inputs: vec![0, 1, 2],
-                    output: 3,
+                    outputs: vec![3],
                 },
                 BATCH_LEN,
             ),

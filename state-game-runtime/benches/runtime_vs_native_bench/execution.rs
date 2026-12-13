@@ -10,7 +10,9 @@ use state_game_runtime::virtual_machine::{
     types::{PrimitiveType, RuntimeValue},
 };
 
-use super::helpers::{assert_runs_finished, make_disconnected_sender, make_task, set_slot};
+use super::helpers::{
+    BenchInstruction, assert_runs_finished, make_disconnected_sender, make_task, set_slot,
+};
 
 const SCALING_SIZES: [usize; 11] = [1, 4, 8, 16, 32, 64, 128, 256, 512, 1_024, 4_096];
 const ACCESS_BATCH_SIZES: [usize; 4] = [1, 64, 256, 1_024];
@@ -22,16 +24,16 @@ enum Pattern {
     Mixed,
 }
 
-fn call(function_name: Functions, inputs: &[u64], output: u64) -> ConcreteInstruction {
+fn call(function_name: Functions, inputs: &[u64], output: u64) -> BenchInstruction {
     Instruction::Call {
         function_name,
         generic_arguments: Box::new([]),
         inputs: inputs.to_vec(),
-        output,
+        outputs: vec![output],
     }
 }
 
-fn instructions_for_pattern(pattern: Pattern, count: usize) -> Vec<ConcreteInstruction> {
+fn instructions_for_pattern(pattern: Pattern, count: usize) -> Vec<BenchInstruction> {
     (0..count)
         .map(|index| match pattern {
             Pattern::SameAdd => call(Functions::AddInteger, &[0, 1], 2),
@@ -161,7 +163,7 @@ fn bench_jump_dispatch_proxy(criterion: &mut Criterion) {
     group.finish();
 }
 
-fn slot_read_instruction(same_slot: bool) -> ConcreteInstruction {
+fn slot_read_instruction(same_slot: bool) -> BenchInstruction {
     // There is no standalone local-read opcode; AddInteger exercises slot reads,
     // dispatch, and a result write together.
     call(

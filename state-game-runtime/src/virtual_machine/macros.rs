@@ -1,4 +1,3 @@
-/// Generates a `#[repr(usize)]` function enum alongside a compile-time
 /// `FunctionRegistry` table of function entries.
 ///
 /// # Contract
@@ -22,6 +21,7 @@ macro_rules! define_function_registry {
         $vis_reg:vis const $registry_name:ident;
 
         $(
+            $(#[$function_meta:meta])*
             $function_name:ident => {
                 signature: $signature:expr,
                 function: $function:expr$(,)?
@@ -32,6 +32,7 @@ macro_rules! define_function_registry {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         $vis enum $enum_name {
             $(
+                $(#[$function_meta])*
                 $function_name,
             )*
         }
@@ -42,7 +43,7 @@ macro_rules! define_function_registry {
             ].len();
         }
 
-        $(#[$const_meta:meta])*
+        $(#[$const_meta])*
         $vis_reg const $registry_name: FunctionRegistry<{ $enum_name::COUNT }> =
             FunctionRegistry {
                 entries: [

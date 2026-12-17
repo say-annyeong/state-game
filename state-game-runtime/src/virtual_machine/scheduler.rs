@@ -21,10 +21,10 @@ use dashmap::DashMap;
 use state_game_core::{Identifier, Namespace};
 
 use super::{
-    event::{RuntimeTaskEvent, RuntimeTaskTrap, RuntimeTaskYield, TrapReason},
+    event::{RuntimeTaskEvent, RuntimeTaskTrap, RuntimeTaskYield, TrapReason, VerifierBug},
     instruction::{ConcreteInstruction, FunctionIdentifier, RuntimeTaskIdentifier, Slot},
     runtime_task::RuntimeTask,
-    types::RuntimeValue,
+    types::{ConcreteTypeInterner, RuntimeValue},
     verifier::virtual_machine_instruction_metadata::ConcreteFunctionMetadata,
 };
 
@@ -116,6 +116,7 @@ pub(super) struct Scheduler {
     /// Externally, it serves the role of a game's mod list.
     /// Internally, it follows the contract described above.
     modification_namespace_list: Arc<[Namespace]>,
+    concrete_interner: ConcreteTypeInterner,
 
     /// Bounded diagnostic log channel receiver drained via [`Scheduler::drain_logs`].
     _log_receiver: crossbeam_channel::Receiver<RuntimeTaskEvent>,
@@ -129,6 +130,7 @@ impl Scheduler {
         functions: Vec<(ConcreteFunctionMetadata, Arc<[ConcreteInstruction]>)>,
         global_memory: Arc<DashMap<(Namespace, Identifier), RuntimeValue>>,
         modification_namespace_list: Arc<[Namespace]>,
+        concrete_interner: ConcreteTypeInterner,
     ) -> Self {
         let (log_sender, log_receiver) = bounded(4096);
         Self {
@@ -138,6 +140,7 @@ impl Scheduler {
             next_task_identifier: 0,
             global_memory,
             modification_namespace_list,
+            concrete_interner,
             _log_receiver: log_receiver,
             log_sender,
         }
@@ -154,8 +157,14 @@ impl Scheduler {
         function_identifier: FunctionIdentifier,
         input_slots: Vec<Arc<RuntimeValue>>,
     ) -> Option<RuntimeTaskIdentifier> {
-        let (metadata, instructions) = self.find_function(function_identifier)?;
-        let slot_count = metadata.slot_types.len();
+        let (input_types, instructions, slot_count) = {
+            let (metadata, instructions) = self.find_function(function_identifier)?;
+            (
+                metadata.input_types.clone(),
+                instructions,
+                metadata.slot_types.len(),
+            )
+        };
 
         let identifier = self.allocate_task_identifier();
 
@@ -167,6 +176,7 @@ impl Scheduler {
             self.modification_namespace_list.clone(),
             slot_count,
         );
+        task.set_input_contract(input_types, self.concrete_interner.clone());
 
         task.input_slots = input_slots.clone();
         for (i, v) in input_slots.into_iter().enumerate() {
@@ -283,7 +293,9 @@ impl Scheduler {
                     destination_slots,
                 }) => match self.find_function(function_identifier) {
                     Some((metadata, instructions)) => {
+                        let input_types = metadata.input_types.clone();
                         let slot_count = metadata.slot_types.len();
+                        let instructions = instructions.clone();
                         let child_identifier = self.allocate_task_identifier();
 
                         let mut child = RuntimeTask::new(
@@ -294,6 +306,7 @@ impl Scheduler {
                             self.modification_namespace_list.clone(),
                             slot_count,
                         );
+                        child.set_input_contract(input_types, self.concrete_interner.clone());
 
                         child.input_slots = inputs.clone();
                         for (i, v) in inputs.into_iter().enumerate() {
@@ -320,9 +333,9 @@ impl Scheduler {
                                 .get(&task_identifier)
                                 .map(|task| task.instruction_pointer)
                                 .unwrap_or(0),
-                            reason: TrapReason::VerifierBug(format!(
-                                "DefinedCall: function {function_identifier} not found"
-                            )),
+                            reason: TrapReason::VerifierBug(VerifierBug::DefinedFunctionNotFound {
+                                function_identifier,
+                            }),
                         };
                         traps.push((task_identifier, trap.clone()));
                         self.states
@@ -604,13 +617,29 @@ fn estimate_value_bytes(value: &RuntimeValue) -> u64 {
             .iter()
             .map(|item| 64u64.saturating_add(estimate_value_bytes(&item)))
             .fold(0, u64::saturating_add),
+        RuntimeValue::Map(map) => map
+            .iter()
+            .map(|(key, value)| {
+                64u64
+                    .saturating_add(estimate_value_bytes(&key.0))
+                    .saturating_add(estimate_value_bytes(value))
+            })
+            .fold(0, u64::saturating_add),
+        RuntimeValue::Tuple(elements) => elements
+            .iter()
+            .map(|slot| {
+                16u64.saturating_add(slot.as_ref().map_or(0, |value| estimate_value_bytes(value)))
+            })
+            .fold(0, u64::saturating_add),
     }
 }
 
 #[cfg(test)]
 mod memory_estimate_tests {
+    use std::collections::BTreeMap;
+
     use super::*;
-    use crate::virtual_machine::types::persistent_vector::PersistentVector;
+    use crate::virtual_machine::types::{MapKey, persistent_vector::PersistentVector};
 
     #[test]
     fn persistent_vector_memory_charge_scales_with_logical_elements() {
@@ -625,5 +654,25 @@ mod memory_estimate_tests {
             estimate_value_bytes(&populated),
             estimate_value_bytes(&shared)
         );
+    }
+
+    #[test]
+    fn map_and_tuple_memory_charge_scales_with_elements() {
+        let mut map = BTreeMap::new();
+        map.insert(
+            MapKey(Arc::new(RuntimeValue::String(Arc::from("key")))),
+            Arc::new(RuntimeValue::Integer(1)),
+        );
+        let map_value = RuntimeValue::Map(Arc::new(map));
+        assert!(estimate_value_bytes(&map_value) >= 64);
+
+        let tuple_value = RuntimeValue::Tuple(
+            vec![
+                None,
+                Some(Arc::new(RuntimeValue::String(Arc::from("hello")))),
+            ]
+            .into(),
+        );
+        assert!(estimate_value_bytes(&tuple_value) >= 32);
     }
 }

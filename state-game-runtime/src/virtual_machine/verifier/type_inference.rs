@@ -15,7 +15,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use super::super::{
     instruction::{
-        ExpressionInstruction, FunctionIdentifier, Instruction, LoweredInstruction,
+        ExpressionInstruction, FunctionIdentifier, Functions, Instruction, LoweredInstruction,
         NotVerifiedInstruction,
     },
     types::{
@@ -45,9 +45,51 @@ pub(crate) enum InferenceError {
         function_identifier: FunctionIdentifier,
         input: usize,
     },
+    InputSlotTypeMismatch {
+        function_identifier: FunctionIdentifier,
+        slot: u64,
+        declared_slot_type: ConcreteType,
+        input_type: ConcreteType,
+    },
     MissingOutput {
         function_identifier: FunctionIdentifier,
         output: usize,
+    },
+    GenericArgumentCountMismatch {
+        function_identifier: FunctionIdentifier,
+        instruction_pointer: usize,
+        expected: usize,
+        found: usize,
+    },
+    UnresolvedGenericArgument {
+        function_identifier: FunctionIdentifier,
+        instruction_pointer: usize,
+        generic_index: usize,
+        resolved_generics: Vec<(usize, ConcreteType)>,
+    },
+    GenericInferenceConflict {
+        function_identifier: FunctionIdentifier,
+        instruction_pointer: usize,
+        generic_index: usize,
+        existing: ConcreteType,
+        inferred: ConcreteType,
+        resolved_generics: Vec<(usize, ConcreteType)>,
+    },
+    InvalidGenericType {
+        function_identifier: FunctionIdentifier,
+        instruction_pointer: usize,
+        generic_index: usize,
+    },
+    UnknownBuiltinFunction {
+        function_identifier: FunctionIdentifier,
+        instruction_pointer: usize,
+        builtin: String,
+    },
+    TupleIndexOutOfBounds {
+        function_identifier: FunctionIdentifier,
+        instruction_pointer: usize,
+        index: usize,
+        tuple_length: usize,
     },
 }
 
@@ -91,6 +133,33 @@ fn try_concrete(
                 ok: ok_identifier,
                 error: error_identifier,
             })
+        }
+        TypeExpression::Map {
+            key: key_generic_type_identifier,
+            value: value_generic_type_identifier,
+        } => {
+            let key_type_expression = generic_interner.get(*key_generic_type_identifier)?;
+            let value_type_expression = generic_interner.get(*value_generic_type_identifier)?;
+            let key_concrete_type =
+                try_concrete(key_type_expression, generic_interner, concrete_interner)?;
+            let value_concrete_type =
+                try_concrete(value_type_expression, generic_interner, concrete_interner)?;
+            let key_identifier = concrete_interner.intern(key_concrete_type);
+            let value_identifier = concrete_interner.intern(value_concrete_type);
+            Some(ConcreteType::Map {
+                key: key_identifier,
+                value: value_identifier,
+            })
+        }
+        TypeExpression::Tuple(elements) => {
+            let mut concrete_elements = Vec::with_capacity(elements.len());
+            for element_identifier in elements {
+                let element_expression = generic_interner.get(*element_identifier)?;
+                let element_concrete =
+                    try_concrete(element_expression, generic_interner, concrete_interner)?;
+                concrete_elements.push(concrete_interner.intern(element_concrete));
+            }
+            Some(ConcreteType::Tuple(concrete_elements))
         }
     }
 }
@@ -163,6 +232,48 @@ fn substitute(
                 ok: ok_identifier,
                 error: error_identifier,
             })
+        }
+        TypeExpression::Map {
+            key: key_generic_type_identifier,
+            value: value_generic_type_identifier,
+        } => {
+            let key_type_expression = generic_interner.get(*key_generic_type_identifier)?;
+            let value_type_expression = generic_interner.get(*value_generic_type_identifier)?;
+            let key_concrete_type = substitute(
+                key_type_expression,
+                parameter_identifiers,
+                assignments,
+                generic_interner,
+                concrete_interner,
+            )?;
+            let value_concrete_type = substitute(
+                value_type_expression,
+                parameter_identifiers,
+                assignments,
+                generic_interner,
+                concrete_interner,
+            )?;
+            let key_identifier = concrete_interner.intern(key_concrete_type);
+            let value_identifier = concrete_interner.intern(value_concrete_type);
+            Some(ConcreteType::Map {
+                key: key_identifier,
+                value: value_identifier,
+            })
+        }
+        TypeExpression::Tuple(elements) => {
+            let mut concrete_elements = Vec::with_capacity(elements.len());
+            for element_identifier in elements {
+                let element_expression = generic_interner.get(*element_identifier)?;
+                let element_concrete = substitute(
+                    element_expression,
+                    parameter_identifiers,
+                    assignments,
+                    generic_interner,
+                    concrete_interner,
+                )?;
+                concrete_elements.push(concrete_interner.intern(element_concrete));
+            }
+            Some(ConcreteType::Tuple(concrete_elements))
         }
     }
 }
@@ -278,7 +389,176 @@ fn infer_generics(
                 concrete_interner,
             )
         }
+        (
+            TypeExpression::Map {
+                key: key_generic_type_identifier,
+                value: value_generic_type_identifier,
+            },
+            ConcreteType::Map {
+                key: key_non_generic_type_identifier,
+                value: value_non_generic_type_identifier,
+            },
+        ) => {
+            let Some(key_type_expression) = generic_interner.get(*key_generic_type_identifier)
+            else {
+                return false;
+            };
+            let Some(value_type_expression) = generic_interner.get(*value_generic_type_identifier)
+            else {
+                return false;
+            };
+            let Some(key_concrete_type) = concrete_interner.get(*key_non_generic_type_identifier)
+            else {
+                return false;
+            };
+            let Some(value_concrete_type) =
+                concrete_interner.get(*value_non_generic_type_identifier)
+            else {
+                return false;
+            };
+            infer_generics(
+                key_type_expression,
+                key_concrete_type,
+                parameter_identifiers,
+                assignments,
+                generic_interner,
+                concrete_interner,
+            ) && infer_generics(
+                value_type_expression,
+                value_concrete_type,
+                parameter_identifiers,
+                assignments,
+                generic_interner,
+                concrete_interner,
+            )
+        }
+        (TypeExpression::Tuple(generic_elements), ConcreteType::Tuple(concrete_elements)) => {
+            if generic_elements.len() != concrete_elements.len() {
+                return false;
+            }
+            for (generic_identifier, non_generic_identifier) in
+                generic_elements.iter().zip(concrete_elements.iter())
+            {
+                let Some(element_expression) = generic_interner.get(*generic_identifier) else {
+                    return false;
+                };
+                let Some(element_concrete) = concrete_interner.get(*non_generic_identifier) else {
+                    return false;
+                };
+                if !infer_generics(
+                    element_expression,
+                    element_concrete,
+                    parameter_identifiers,
+                    assignments,
+                    generic_interner,
+                    concrete_interner,
+                ) {
+                    return false;
+                }
+            }
+            true
+        }
         _ => false,
+    }
+}
+
+fn resolved_list(assignments: &[Option<ConcreteType>]) -> Vec<(usize, ConcreteType)> {
+    assignments
+        .iter()
+        .enumerate()
+        .filter_map(|(index, value)| value.clone().map(|value| (index, value)))
+        .collect()
+}
+
+fn first_generic_conflict(
+    template: &TypeExpression,
+    actual: &ConcreteType,
+    parameter_identifiers: &[GenericIdentifier],
+    assignments: &[Option<ConcreteType>],
+    generic_interner: &GenericTypeInterner,
+    concrete_interner: &ConcreteTypeInterner,
+) -> Option<(usize, ConcreteType, ConcreteType)> {
+    match (template, actual) {
+        (TypeExpression::Generic(identifier), _) => {
+            let index = parameter_identifiers
+                .iter()
+                .position(|candidate| candidate == identifier)?;
+            let existing = assignments.get(index)?.as_ref()?.clone();
+            (existing != *actual).then_some((index, existing, actual.clone()))
+        }
+        (TypeExpression::Vector(generic), ConcreteType::Vector(concrete))
+        | (TypeExpression::Option(generic), ConcreteType::Option(concrete)) => {
+            first_generic_conflict(
+                generic_interner.get(*generic)?,
+                concrete_interner.get(*concrete)?,
+                parameter_identifiers,
+                assignments,
+                generic_interner,
+                concrete_interner,
+            )
+        }
+        (
+            TypeExpression::Result { ok, error },
+            ConcreteType::Result {
+                ok: actual_ok,
+                error: actual_error,
+            },
+        ) => first_generic_conflict(
+            generic_interner.get(*ok)?,
+            concrete_interner.get(*actual_ok)?,
+            parameter_identifiers,
+            assignments,
+            generic_interner,
+            concrete_interner,
+        )
+        .or_else(|| {
+            first_generic_conflict(
+                generic_interner.get(*error)?,
+                concrete_interner.get(*actual_error)?,
+                parameter_identifiers,
+                assignments,
+                generic_interner,
+                concrete_interner,
+            )
+        }),
+        (
+            TypeExpression::Map { key, value },
+            ConcreteType::Map {
+                key: actual_key,
+                value: actual_value,
+            },
+        ) => first_generic_conflict(
+            generic_interner.get(*key)?,
+            concrete_interner.get(*actual_key)?,
+            parameter_identifiers,
+            assignments,
+            generic_interner,
+            concrete_interner,
+        )
+        .or_else(|| {
+            first_generic_conflict(
+                generic_interner.get(*value)?,
+                concrete_interner.get(*actual_value)?,
+                parameter_identifiers,
+                assignments,
+                generic_interner,
+                concrete_interner,
+            )
+        }),
+        (TypeExpression::Tuple(templates), ConcreteType::Tuple(actuals)) => templates
+            .iter()
+            .zip(actuals)
+            .find_map(|(template, actual)| {
+                first_generic_conflict(
+                    generic_interner.get(*template)?,
+                    concrete_interner.get(*actual)?,
+                    parameter_identifiers,
+                    assignments,
+                    generic_interner,
+                    concrete_interner,
+                )
+            }),
+        _ => None,
     }
 }
 
@@ -307,12 +587,23 @@ fn generic_identifiers_for(
             TypeExpression::Result {
                 ok: success_type_identifier,
                 error: error_type_identifier,
+            }
+            | TypeExpression::Map {
+                key: success_type_identifier,
+                value: error_type_identifier,
             } => {
                 if let Some(inner) = interner.get(*success_type_identifier) {
                     collect(inner, interner, found);
                 }
                 if let Some(inner) = interner.get(*error_type_identifier) {
                     collect(inner, interner, found);
+                }
+            }
+            TypeExpression::Tuple(elements) => {
+                for element_identifier in elements {
+                    if let Some(inner) = interner.get(*element_identifier) {
+                        collect(inner, interner, found);
+                    }
                 }
             }
             TypeExpression::Primitive(_) => {}
@@ -335,8 +626,8 @@ fn generic_identifiers_for(
 struct Variant {
     sub_function_identifier: FunctionIdentifier,
     slot_map: SlotMap,
-    input_types: Vec<ConcreteType>,
-    output_types: Vec<ConcreteType>,
+    input_types: Vec<Option<ConcreteType>>,
+    output_types: Vec<Option<ConcreteType>>,
 }
 
 /// Replacement type inference and lowering engine returning [`InferenceError`]
@@ -413,7 +704,58 @@ impl<'a> TypeInference<'a> {
             let Some(variant) = variants.first() else {
                 continue;
             };
+            for (slot, input_expression) in metadata.input_types.iter().enumerate() {
+                let declared = metadata.slot_types.get(slot).and_then(|expression| {
+                    try_concrete(
+                        expression,
+                        &self.generic_interner,
+                        &mut self.concrete_interner,
+                    )
+                });
+                let input_type = try_concrete(
+                    input_expression,
+                    &self.generic_interner,
+                    &mut self.concrete_interner,
+                )
+                .or_else(|| variant.slot_map.get(&(slot as u64)).cloned());
+                if let (Some(declared_slot_type), Some(input_type)) = (declared, input_type)
+                    && declared_slot_type != input_type
+                {
+                    inference_errors.push(InferenceError::InputSlotTypeMismatch {
+                        function_identifier: metadata.function_identifier,
+                        slot: slot as u64,
+                        declared_slot_type,
+                        input_type,
+                    });
+                }
+            }
+            for (instruction_pointer, instruction) in instructions.iter().enumerate() {
+                self.validate_call_generics(
+                    metadata.function_identifier,
+                    instruction_pointer,
+                    instruction,
+                    &variant.slot_map,
+                    &mut inference_errors,
+                );
+            }
             for (slot, _) in metadata.slot_types.iter().enumerate() {
+                if !variant.slot_map.contains_key(&(slot as u64)) {
+                    inference_errors.push(InferenceError::UnresolvedSlot {
+                        function_identifier: metadata.function_identifier,
+                        slot: slot as u64,
+                    });
+                }
+            }
+            let maximum_slot = metadata.slot_types.len().max(
+                variant
+                    .slot_map
+                    .keys()
+                    .copied()
+                    .map(|slot| slot as usize + 1)
+                    .max()
+                    .unwrap_or(0),
+            );
+            for slot in metadata.slot_types.len()..maximum_slot {
                 if !variant.slot_map.contains_key(&(slot as u64)) {
                     inference_errors.push(InferenceError::UnresolvedSlot {
                         function_identifier: metadata.function_identifier,
@@ -481,13 +823,18 @@ impl<'a> TypeInference<'a> {
                         .unwrap_or(0),
                 );
 
+                // Do not manufacture a Unit type for a hole in the slot table.
+                if (0..maximum_slot as u64).any(|slot| !variant.slot_map.contains_key(&slot)) {
+                    continue;
+                }
+
                 let slot_types: Vec<ConcreteType> = (0..maximum_slot as u64)
                     .map(|i| {
                         variant
                             .slot_map
                             .get(&i)
                             .cloned()
-                            .unwrap_or(ConcreteType::Primitive(PrimitiveType::Unit))
+                            .expect("slot completeness was checked before lowering")
                     })
                     .collect();
 
@@ -505,8 +852,22 @@ impl<'a> TypeInference<'a> {
                         function_identifier: *function_identifier,
                         sub_function_identifier: variant.sub_function_identifier,
                         slot_types,
-                        input_types: variant.input_types.clone(),
-                        output_types: variant.output_types.clone(),
+                        input_types: variant
+                            .input_types
+                            .iter()
+                            .cloned()
+                            .collect::<Option<Vec<_>>>()
+                            .expect("input types were checked before lowering"),
+                        output_types: variant
+                            .output_types
+                            .iter()
+                            .cloned()
+                            .collect::<Option<Vec<_>>>()
+                            .expect("output types were checked before lowering"),
+                        generic_parameters: generic_identifiers_for(
+                            metadata,
+                            &self.generic_interner,
+                        ),
                     },
                     concrete_instructions,
                 ));
@@ -514,6 +875,236 @@ impl<'a> TypeInference<'a> {
         }
 
         Ok((result, self.generic_interner, self.concrete_interner))
+    }
+
+    fn validate_call_generics(
+        &mut self,
+        caller: FunctionIdentifier,
+        instruction_pointer: usize,
+        instruction: &ExpressionInstruction,
+        slot_map: &SlotMap,
+        errors: &mut Vec<InferenceError>,
+    ) {
+        let (ids, explicit, inputs, outputs, input_types, output_types, tuple_index): (
+            Vec<GenericIdentifier>,
+            &[TypeExpression],
+            &[u64],
+            &[u64],
+            Vec<TypeExpression>,
+            Vec<TypeExpression>,
+            bool,
+        ) = match instruction {
+            Instruction::Call {
+                function_name,
+                generic_arguments,
+                inputs,
+                outputs,
+            } => {
+                let builtin = BuiltinFunction::Function(*function_name);
+                let Some(signature) = resolve_signature(builtin, &mut self.generic_interner) else {
+                    errors.push(InferenceError::UnknownBuiltinFunction {
+                        function_identifier: caller,
+                        instruction_pointer,
+                        builtin: format!("{builtin:?}"),
+                    });
+                    return;
+                };
+                (
+                    signature
+                        .generics
+                        .iter()
+                        .map(|generic| generic.identifier)
+                        .collect(),
+                    generic_arguments.as_ref(),
+                    inputs.as_ref(),
+                    outputs.as_ref(),
+                    signature.inputs,
+                    signature.outputs,
+                    function_name.has_tuple_index_input(),
+                )
+            }
+            Instruction::SpecialCall {
+                function_name,
+                generic_arguments,
+                inputs,
+                outputs,
+            } => {
+                let builtin = BuiltinFunction::Special(*function_name);
+                let Some(signature) = resolve_signature(builtin, &mut self.generic_interner) else {
+                    errors.push(InferenceError::UnknownBuiltinFunction {
+                        function_identifier: caller,
+                        instruction_pointer,
+                        builtin: format!("{builtin:?}"),
+                    });
+                    return;
+                };
+                (
+                    signature
+                        .generics
+                        .iter()
+                        .map(|generic| generic.identifier)
+                        .collect(),
+                    generic_arguments.as_ref(),
+                    inputs.as_ref(),
+                    outputs.as_ref(),
+                    signature.inputs,
+                    signature.outputs,
+                    false,
+                )
+            }
+            Instruction::DefinedCall {
+                function_identifier,
+                generic_arguments,
+                inputs,
+                outputs,
+            } => {
+                let Some((callee, _)) = self
+                    .expression_function_metadata
+                    .iter()
+                    .find(|(metadata, _)| metadata.function_identifier == *function_identifier)
+                else {
+                    return;
+                };
+                (
+                    generic_identifiers_for(callee, &self.generic_interner),
+                    generic_arguments.as_ref(),
+                    inputs.as_ref(),
+                    outputs.as_ref(),
+                    callee.input_types.clone(),
+                    callee.output_types.clone(),
+                    false,
+                )
+            }
+            _ => return,
+        };
+
+        if ids.len() != explicit.len() && !explicit.is_empty() {
+            errors.push(InferenceError::GenericArgumentCountMismatch {
+                function_identifier: caller,
+                instruction_pointer,
+                expected: ids.len(),
+                found: explicit.len(),
+            });
+            return;
+        }
+        let mut assignments = vec![None; ids.len()];
+        if !explicit.is_empty() {
+            for (generic_index, expression) in explicit.iter().enumerate() {
+                assignments[generic_index] = try_concrete(
+                    expression,
+                    &self.generic_interner,
+                    &mut self.concrete_interner,
+                );
+                if assignments[generic_index].is_none() {
+                    errors.push(InferenceError::InvalidGenericType {
+                        function_identifier: caller,
+                        instruction_pointer,
+                        generic_index,
+                    });
+                }
+            }
+        }
+        for (position, (slot, template)) in inputs.iter().zip(&input_types).enumerate() {
+            if tuple_index && position == 1 {
+                continue;
+            }
+            let Some(actual) = slot_map.get(slot) else {
+                continue;
+            };
+            let before = assignments.clone();
+            if !infer_generics(
+                template,
+                actual,
+                &ids,
+                &mut assignments,
+                &self.generic_interner,
+                &self.concrete_interner,
+            ) && explicit.is_empty()
+            {
+                if let Some((generic_index, existing, inferred)) = first_generic_conflict(
+                    template,
+                    actual,
+                    &ids,
+                    &before,
+                    &self.generic_interner,
+                    &self.concrete_interner,
+                ) {
+                    errors.push(InferenceError::GenericInferenceConflict {
+                        function_identifier: caller,
+                        instruction_pointer,
+                        generic_index,
+                        existing,
+                        inferred,
+                        resolved_generics: resolved_list(&before),
+                    });
+                }
+            }
+        }
+        for (slot, template) in outputs.iter().zip(&output_types) {
+            let Some(actual) = slot_map.get(slot) else {
+                continue;
+            };
+            let before = assignments.clone();
+            if !infer_generics(
+                template,
+                actual,
+                &ids,
+                &mut assignments,
+                &self.generic_interner,
+                &self.concrete_interner,
+            ) && explicit.is_empty()
+            {
+                if let Some((generic_index, existing, inferred)) = first_generic_conflict(
+                    template,
+                    actual,
+                    &ids,
+                    &before,
+                    &self.generic_interner,
+                    &self.concrete_interner,
+                ) {
+                    errors.push(InferenceError::GenericInferenceConflict {
+                        function_identifier: caller,
+                        instruction_pointer,
+                        generic_index,
+                        existing,
+                        inferred,
+                        resolved_generics: resolved_list(&before),
+                    });
+                }
+            }
+        }
+        if tuple_index && ids.len() > 1 {
+            if let (Some(tuple_slot), Some(index)) =
+                (inputs.first(), inputs.get(1).map(|slot| *slot as usize))
+            {
+                if let Some(ConcreteType::Tuple(elements)) = slot_map.get(tuple_slot) {
+                    if let Some(element) = elements
+                        .get(index)
+                        .and_then(|identifier| self.concrete_interner.get(*identifier))
+                        .cloned()
+                    {
+                        assignments[1] = Some(element);
+                    } else {
+                        errors.push(InferenceError::TupleIndexOutOfBounds {
+                            function_identifier: caller,
+                            instruction_pointer,
+                            index,
+                            tuple_length: elements.len(),
+                        });
+                    }
+                }
+            }
+        }
+        for (generic_index, assignment) in assignments.iter().enumerate() {
+            if assignment.is_none() {
+                errors.push(InferenceError::UnresolvedGenericArgument {
+                    function_identifier: caller,
+                    instruction_pointer,
+                    generic_index,
+                    resolved_generics: resolved_list(&assignments),
+                });
+            }
+        }
     }
 
     /// Infers a single [`Variant`] for one function body using declared seeds
@@ -552,19 +1143,14 @@ impl<'a> TypeInference<'a> {
         self.pass_definite(instructions, &mut slot_map);
         self.pass_generic(instructions, &mut slot_map);
 
-        let input_types: Vec<ConcreteType> = metadata
+        let input_types: Vec<Option<ConcreteType>> = metadata
             .input_types
             .iter()
             .enumerate()
-            .map(|(i, _)| {
-                slot_map
-                    .get(&(i as u64))
-                    .cloned()
-                    .unwrap_or(ConcreteType::Primitive(PrimitiveType::Unit))
-            })
+            .map(|(i, _)| slot_map.get(&(i as u64)).cloned())
             .collect();
 
-        let output_types: Vec<ConcreteType> = metadata
+        let output_types: Vec<Option<ConcreteType>> = metadata
             .output_types
             .iter()
             .enumerate()
@@ -589,7 +1175,6 @@ impl<'a> TypeInference<'a> {
                         None
                     })
                 })
-                .unwrap_or(ConcreteType::Primitive(PrimitiveType::Unit))
             })
             .collect();
 
@@ -646,6 +1231,7 @@ impl<'a> TypeInference<'a> {
                                 generic_arguments,
                                 inputs,
                                 outputs,
+                                function_name.has_tuple_index_input(),
                                 slot_map,
                             );
                         }
@@ -682,6 +1268,7 @@ impl<'a> TypeInference<'a> {
                                 generic_arguments,
                                 inputs,
                                 outputs,
+                                false,
                                 slot_map,
                             );
                         }
@@ -735,6 +1322,7 @@ impl<'a> TypeInference<'a> {
         explicit: &[TypeExpression],
         inputs: &[u64],
         outputs: &[u64],
+        has_tuple_index_input: bool,
         slot_map: &mut SlotMap,
     ) {
         if explicit.is_empty() {
@@ -751,7 +1339,12 @@ impl<'a> TypeInference<'a> {
             })
             .collect();
 
-        for (slot, expression_type) in inputs.iter().zip(signature_inputs.iter()) {
+        for (position, (slot, expression_type)) in
+            inputs.iter().zip(signature_inputs.iter()).enumerate()
+        {
+            if has_tuple_index_input && position == 1 {
+                continue;
+            }
             if let Some(concrete_type) = substitute(
                 expression_type,
                 parameter_identifiers,
@@ -806,6 +1399,7 @@ impl<'a> TypeInference<'a> {
                                     generic_arguments,
                                     inputs,
                                     outputs,
+                                    Some(*function_name),
                                     slot_map,
                                 );
                             }
@@ -834,6 +1428,7 @@ impl<'a> TypeInference<'a> {
                                     generic_arguments,
                                     inputs,
                                     outputs,
+                                    None,
                                     slot_map,
                                 );
                             }
@@ -872,8 +1467,13 @@ impl<'a> TypeInference<'a> {
         explicit: &[TypeExpression],
         inputs: &[u64],
         outputs: &[u64],
+        builtin_function: Option<Functions>,
         slot_map: &mut SlotMap,
     ) {
+        let has_tuple_index_input = builtin_function.is_some_and(Functions::has_tuple_index_input);
+        let uses_tuple_element_generic =
+            builtin_function.is_some_and(Functions::uses_tuple_element_generic);
+
         // Explicit generic arguments take priority (constraint 3)
         if !explicit.is_empty() {
             self.try_apply_explicit(
@@ -883,6 +1483,7 @@ impl<'a> TypeInference<'a> {
                 explicit,
                 inputs,
                 outputs,
+                has_tuple_index_input,
                 slot_map,
             );
             return;
@@ -891,7 +1492,12 @@ impl<'a> TypeInference<'a> {
         // Infer from already-known slots
         let mut assignments: Vec<Option<ConcreteType>> = vec![None; parameter_identifiers.len()];
 
-        for (slot, expression_type) in inputs.iter().zip(signature_inputs.iter()) {
+        for (position, (slot, expression_type)) in
+            inputs.iter().zip(signature_inputs.iter()).enumerate()
+        {
+            if has_tuple_index_input && position == 1 {
+                continue;
+            }
             if let Some(concrete_type) = slot_map.get(slot).cloned() {
                 infer_generics(
                     expression_type,
@@ -916,8 +1522,23 @@ impl<'a> TypeInference<'a> {
             }
         }
 
+        if uses_tuple_element_generic
+            && let Some(Some(ConcreteType::Tuple(elements))) = assignments.first()
+            && let Some(index) = inputs.get(1).map(|slot| *slot as usize)
+            && let Some(element_identifier) = elements.get(index)
+            && let Some(element_concrete) = self.concrete_interner.get(*element_identifier).cloned()
+            && assignments.get(1).is_some_and(Option::is_none)
+        {
+            assignments[1] = Some(element_concrete);
+        }
+
         // Fill remaining unknown slots using inferred assignments
-        for (slot, expression_type) in inputs.iter().zip(signature_inputs.iter()) {
+        for (position, (slot, expression_type)) in
+            inputs.iter().zip(signature_inputs.iter()).enumerate()
+        {
+            if has_tuple_index_input && position == 1 {
+                continue;
+            }
             if !slot_map.contains_key(slot)
                 && let Some(concrete_type) = substitute(
                     expression_type,
@@ -1059,6 +1680,7 @@ impl<'a> TypeInference<'a> {
                         outputs,
                         &signature.inputs,
                         &signature.outputs,
+                        Some(*function_name),
                         &variant.slot_map,
                     )
                 } else {
@@ -1094,6 +1716,7 @@ impl<'a> TypeInference<'a> {
                         outputs,
                         &signature.inputs,
                         &signature.outputs,
+                        None,
                         &variant.slot_map,
                     )
                 } else {
@@ -1194,9 +1817,7 @@ impl<'a> TypeInference<'a> {
         }
         assignments
             .into_iter()
-            .map(|concrete_type| {
-                concrete_type.unwrap_or(ConcreteType::Primitive(PrimitiveType::Unit))
-            })
+            .map(|value| value.expect("generic completeness checked before lowering"))
             .collect()
     }
 
@@ -1208,6 +1829,7 @@ impl<'a> TypeInference<'a> {
         outputs: &[u64],
         signature_inputs: &[TypeExpression],
         signature_outputs: &[TypeExpression],
+        builtin_function: Option<Functions>,
         slot_map: &SlotMap,
     ) -> Vec<ConcreteType> {
         if parameter_identifiers.is_empty() {
@@ -1217,19 +1839,29 @@ impl<'a> TypeInference<'a> {
         if !explicit.is_empty() {
             return explicit
                 .iter()
-                .filter_map(|type_expression| {
+                .map(|type_expression| {
                     try_concrete(
                         type_expression,
                         &self.generic_interner,
                         &mut self.concrete_interner,
                     )
+                    .expect("explicit generic types checked before lowering")
                 })
                 .collect();
         }
 
+        let has_tuple_index_input = builtin_function.is_some_and(Functions::has_tuple_index_input);
+        let uses_tuple_element_generic =
+            builtin_function.is_some_and(Functions::uses_tuple_element_generic);
+
         let mut assignments: Vec<Option<ConcreteType>> = vec![None; parameter_identifiers.len()];
 
-        for (slot, expression_type) in inputs.iter().zip(signature_inputs.iter()) {
+        for (position, (slot, expression_type)) in
+            inputs.iter().zip(signature_inputs.iter()).enumerate()
+        {
+            if has_tuple_index_input && position == 1 {
+                continue;
+            }
             if let Some(concrete_type) = slot_map.get(slot).cloned() {
                 infer_generics(
                     expression_type,
@@ -1254,9 +1886,19 @@ impl<'a> TypeInference<'a> {
             }
         }
 
+        if uses_tuple_element_generic
+            && let Some(Some(ConcreteType::Tuple(elements))) = assignments.first()
+            && let Some(index) = inputs.get(1).map(|slot| *slot as usize)
+            && let Some(element_identifier) = elements.get(index)
+            && let Some(element_concrete) = self.concrete_interner.get(*element_identifier).cloned()
+            && assignments.len() > 1
+        {
+            assignments[1] = Some(element_concrete);
+        }
+
         assignments
             .into_iter()
-            .map(|option| option.unwrap_or(ConcreteType::Primitive(PrimitiveType::Unit)))
+            .map(|value| value.expect("generic completeness checked before lowering"))
             .collect()
     }
 }

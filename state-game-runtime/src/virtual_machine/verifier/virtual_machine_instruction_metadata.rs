@@ -2,7 +2,7 @@
 
 use super::super::{
     instruction::FunctionIdentifier,
-    types::{ConcreteType, TypeExpression},
+    types::{ConcreteType, GenericIdentifier, TypeExpression},
 };
 
 /// Compiler-produced function metadata prior to type inference and lowering.
@@ -38,4 +38,7 @@ pub(crate) struct ConcreteFunctionMetadata {
     pub(crate) slot_types: Vec<ConcreteType>,
     pub(crate) input_types: Vec<ConcreteType>,
     pub(crate) output_types: Vec<ConcreteType>,
+    /// Generic parameters retained for call-site contract validation. Runtime
+    /// execution does not inspect these parameters.
+    pub(crate) generic_parameters: Vec<GenericIdentifier>,
 }

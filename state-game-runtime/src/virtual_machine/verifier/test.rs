@@ -1,14 +1,13 @@
-//! `analyze` 파이프라인 단위 테스트.
+//! Unit tests for the `analyze` pipeline.
 //!
-//! # 범위
-//! 런타임 실행(`RuntimeTask`, `Scheduler`)과 연결하지 않는다.
-//! `analyze`가 반환하는 `Ok(AnalyzedProgram)` 및 `Err(AnalysisFailure)`의
-//! 내용만 검사한다.
+//! # Scope
+//! These tests do not execute the runtime (`RuntimeTask`, `Scheduler`).
+//! They inspect only the `Ok(AnalyzedProgram)` or `Err(AnalysisFailure)` returned by `analyze`.
 //!
-//! # 구성
-//! - 정상 케이스: 추론·검증이 성공해야 하는 프로그램
-//! - InferenceError 케이스: TypeInference 단계가 오류를 반환해야 하는 프로그램
-//! - VerifyError 케이스: ContractVerifier 단계가 오류를 반환해야 하는 프로그램
+//! # Organization
+//! - Success cases: programs that should pass inference and verification.
+//! - InferenceError cases: programs for which `TypeInference` should return an error.
+//! - VerifyError cases: programs for which `ContractVerifier` should return an error.
 
 use std::sync::Arc;
 
@@ -26,7 +25,7 @@ use super::{
     virtual_machine_instruction_metadata::ExpressionFunctionMetadata,
 };
 // =============================================================================
-// 헬퍼
+// Helpers
 // =============================================================================
 
 fn integer_expression() -> TypeExpression {
@@ -69,7 +68,31 @@ fn result_expression(
     }
 }
 
-/// 단일 함수 프로그램을 `analyze`에 넘겨 결과를 반환한다.
+fn map_expression(
+    key: TypeExpression,
+    value: TypeExpression,
+    interner: &mut GenericTypeInterner,
+) -> TypeExpression {
+    let key_identifier = interner.intern(key);
+    let value_identifier = interner.intern(value);
+    TypeExpression::Map {
+        key: key_identifier,
+        value: value_identifier,
+    }
+}
+
+fn tuple_expression(
+    elements: Vec<TypeExpression>,
+    interner: &mut GenericTypeInterner,
+) -> TypeExpression {
+    let element_identifiers = elements
+        .into_iter()
+        .map(|element| interner.intern(element))
+        .collect();
+    TypeExpression::Tuple(element_identifiers)
+}
+
+/// Passes a single-function program to `analyze` and returns the result.
 fn analyze_single(
     function_identifier: FunctionIdentifier,
     slot_types: Vec<TypeExpression>,
@@ -89,10 +112,10 @@ fn analyze_single(
 }
 
 // =============================================================================
-// 정상 케이스 — Ok(AnalyzedProgram)
+// Success cases: Ok(AnalyzedProgram)
 // =============================================================================
 
-/// Bind 단독으로 모든 Primitive 슬롯을 추론한다.
+/// Infers every primitive slot from Bind instructions alone.
 #[test]
 fn ok_bind_all_primitives() {
     let result = analyze_single(
@@ -143,11 +166,11 @@ fn ok_bind_all_primitives() {
     );
     let program = result.unwrap();
     assert_eq!(program.functions.len(), 1);
-    // 6개 슬롯이 모두 추론되어야 한다.
+    // All six slots should be inferred.
     assert_eq!(program.functions[0].0.slot_types.len(), 6);
 }
 
-/// 비제네릭 내장 함수 Call — AddInteger, SubInteger.
+/// Calls to nongeneric built-ins: AddInteger and SubInteger.
 #[test]
 fn ok_non_generic_builtin_calls() {
     let result = analyze_single(
@@ -190,7 +213,7 @@ fn ok_non_generic_builtin_calls() {
     );
 }
 
-/// 제네릭 내장 함수 Call — VectorNew<Integer>, VectorPush, VectorGet.
+/// Calls to generic built-ins: VectorNew<Integer>, VectorPush, and VectorGet.
 #[test]
 fn ok_generic_vector_calls() {
     let mut interner = GenericTypeInterner::new();
@@ -305,7 +328,7 @@ fn ok_special_global_memory() {
     );
 }
 
-/// DefinedCall + ReturnDefinedCall — 호출자/피호출자 쌍이 올바를 때 성공한다.
+/// DefinedCall and ReturnDefinedCall succeed for a valid caller-callee pair.
 #[test]
 fn ok_defined_call_and_return() {
     let caller = ExpressionFunctionMetadata {
@@ -365,7 +388,7 @@ fn ok_defined_call_and_return() {
     );
 }
 
-/// Jump + ConditionalJump — 범위 내 타겟을 가진 경우 성공한다.
+/// Jump and ConditionalJump succeed when their targets are in range.
 #[test]
 fn ok_jump_and_conditional_jump() {
     let result = analyze_single(
@@ -406,7 +429,7 @@ fn ok_jump_and_conditional_jump() {
     );
 }
 
-/// input_types가 선언된 함수는 슬롯 추론 시 입력 슬롯도 올바르게 처리한다.
+/// Slot inference handles input slots correctly when `input_types` are declared.
 #[test]
 fn ok_function_with_input_types() {
     let result = analyze_single(
@@ -429,7 +452,7 @@ fn ok_function_with_input_types() {
     );
 }
 
-/// Option 관련 함수 — IsSome, IsNone, UnwrapSome.
+/// Option operations: IsSome, IsNone, and UnwrapSome.
 #[test]
 fn ok_option_functions() {
     let mut interner = GenericTypeInterner::new();
@@ -487,7 +510,7 @@ fn ok_option_functions() {
     );
 }
 
-/// Result 관련 함수 — IsOk, IsErr, UnwrapOk, UnwrapErr.
+/// Result operations: IsOk, IsErr, UnwrapOk, and UnwrapErr.
 #[test]
 fn ok_result_functions() {
     let mut interner = GenericTypeInterner::new();
@@ -545,7 +568,7 @@ fn ok_result_functions() {
     );
 }
 
-/// AnalyzedProgram에 담긴 concrete 슬롯 타입이 추론 결과와 일치한다.
+/// Concrete slot types in `AnalyzedProgram` match the inference results.
 #[test]
 fn ok_analyzed_program_slot_types_are_concrete() {
     use super::super::types::{ConcreteType, PrimitiveType as PT};
@@ -575,7 +598,7 @@ fn ok_analyzed_program_slot_types_are_concrete() {
     assert_eq!(slot_types[1], ConcreteType::Primitive(PT::Boolean));
 }
 
-/// 빈 함수(명령어 없음)는 오류 없이 통과한다.
+/// An empty function with no instructions passes without errors.
 #[test]
 fn ok_empty_function_body() {
     let result = analyze_single(
@@ -589,7 +612,7 @@ fn ok_empty_function_body() {
     assert!(result.is_ok());
 }
 
-/// 여러 함수가 있는 프로그램에서 모두 성공하면 함수 수가 보존된다.
+/// A successful program with multiple functions preserves its function count.
 #[test]
 fn ok_multiple_functions_preserved() {
     let first_function_metadata = ExpressionFunctionMetadata {
@@ -628,21 +651,21 @@ fn ok_multiple_functions_preserved() {
 }
 
 // =============================================================================
-// InferenceError 케이스 — Err(AnalysisFailure { program: None, .. })
+// InferenceError cases: Err(AnalysisFailure { program: None, .. })
 // =============================================================================
 
-/// 슬롯 타입을 선언했지만 Bind/Call로도 추론 불가능한 슬롯 → UnresolvedSlot.
+/// A declared slot type that cannot be inferred from Bind or Call becomes UnresolvedSlot.
 #[test]
 fn inference_error_unresolved_slot_type() {
-    // slot_types에 Generic을 넣으면 TypeInference가 concrete로 변환 불가 → UnresolvedSlot.
-    // slot_types에 Primitive를 넣으면 그 자체가 힌트가 되어 채워지므로,
-    // 반드시 해석 불가한 Generic을 사용해야 한다.
+    // A Generic in slot_types cannot be resolved to a concrete type and becomes UnresolvedSlot.
+    // A Primitive in slot_types acts as a hint and is therefore resolved;
+    // use a Generic that cannot be inferred instead.
     let generic_identifier = crate::virtual_machine::types::GenericIdentifier(99);
     let generic_type = TypeExpression::Generic(generic_identifier);
 
     let result = analyze_single(
         1,
-        vec![generic_type, integer_expression()], // slot 0 = Generic(99) — 추론 불가
+        vec![generic_type, integer_expression()], // slot 0 = Generic(99), which cannot be inferred
         vec![],
         vec![],
         vec![Instruction::Bind {
@@ -671,12 +694,11 @@ fn inference_error_unresolved_slot_type() {
     );
 }
 
-/// input_types를 선언했지만 해당 슬롯이 추론되지 않는 경우 → UnresolvedInput.
+/// A declared input slot that cannot be inferred becomes UnresolvedInput.
 #[test]
 fn inference_error_unresolved_input_type() {
-    // input_types에 TypeExpression::Generic을 넣으면 concrete로 변환 불가 → UnresolvedInput.
-    // Generic은 TypeInference가 BuiltIn 시그니처와 매칭해야 해석되는데,
-    // 여기서는 아무 명령어도 없으므로 추론이 일어나지 않는다.
+    // A TypeExpression::Generic in input_types cannot be resolved to a concrete type and becomes UnresolvedInput.
+    // TypeInference resolves generics by matching built-in signatures, but there are no instructions here.
     let interner = GenericTypeInterner::new();
     let generic_identifier = crate::virtual_machine::types::GenericIdentifier(99);
     let generic_type = TypeExpression::Generic(generic_identifier);
@@ -705,11 +727,11 @@ fn inference_error_unresolved_input_type() {
     );
 }
 
-/// output_types를 선언했지만 추론할 수 없는 경우 → MissingOutput.
+/// A declared output type that cannot be inferred becomes MissingOutput.
 #[test]
 fn inference_error_unresolved_output_type() {
-    // output_types에 선언된 타입이 명령어나 ReturnDefinedCall에서 채워지지 않는다.
-    // Generic을 output_types에 넣고 Bind만 있는 경우 추론 불가.
+    // No instruction or ReturnDefinedCall provides a value for the declared output type.
+    // A Generic output type cannot be inferred when the function contains only Bind instructions.
     let interner = GenericTypeInterner::new();
     let generic_identifier = crate::virtual_machine::types::GenericIdentifier(99);
     let generic_type = TypeExpression::Generic(generic_identifier);
@@ -742,11 +764,11 @@ fn inference_error_unresolved_output_type() {
     );
 }
 
-/// 여러 슬롯이 동시에 미해결인 경우 여러 개의 InferenceError가 반환된다.
+/// Multiple unresolved slots produce multiple InferenceErrors.
 #[test]
 fn inference_error_multiple_unresolved_slots() {
-    // slot_types에 Generic을 넣어야 미해결 슬롯이 된다.
-    // Primitive를 넣으면 TypeInference가 힌트로 사용해 채우므로 오류가 발생하지 않는다.
+    // Generics in slot_types create unresolved slots.
+    // Primitives act as inference hints and therefore do not produce errors.
     let first_generic_type_expression =
         TypeExpression::Generic(crate::virtual_machine::types::GenericIdentifier(0));
     let second_generic_type_expression =
@@ -776,13 +798,13 @@ fn inference_error_multiple_unresolved_slots() {
 }
 
 // =============================================================================
-// VerifyError 케이스 — Err(AnalysisFailure { program: Some(..), contract_errors, .. })
+// VerifyError cases: Err(AnalysisFailure { program: Some(..), contract_errors, .. })
 // =============================================================================
 
-/// inference 성공 후 contract 오류가 있으면 program이 Some이고 inference_errors는 비어있다.
+/// When inference succeeds but contract verification fails, program is Some and inference_errors is empty.
 #[test]
 fn verify_error_failure_shape() {
-    // JumpOutOfBounds를 유발하는 프로그램
+    // A program that triggers JumpOutOfBounds.
     let result = analyze_single(
         1,
         vec![],
@@ -809,7 +831,7 @@ fn verify_error_failure_shape() {
     );
 }
 
-/// JumpOutOfBounds — Jump 타겟이 명령어 범위를 벗어난다.
+/// JumpOutOfBounds: the Jump target is outside the instruction range.
 #[test]
 fn verify_error_jump_out_of_bounds() {
     let result = analyze_single(
@@ -818,7 +840,7 @@ fn verify_error_jump_out_of_bounds() {
         vec![],
         vec![],
         vec![
-            Instruction::Jump { target_position: 5 }, // 명령어가 1개뿐
+            Instruction::Jump { target_position: 5 }, // Only one instruction exists.
         ],
         GenericTypeInterner::new(),
     );
@@ -836,7 +858,7 @@ fn verify_error_jump_out_of_bounds() {
     );
 }
 
-/// JumpOutOfBounds — ConditionalJump의 true/false 타겟 모두 범위 초과.
+/// JumpOutOfBounds: both ConditionalJump targets are out of range.
 #[test]
 fn verify_error_conditional_jump_out_of_bounds() {
     let result = analyze_single(
@@ -859,7 +881,7 @@ fn verify_error_conditional_jump_out_of_bounds() {
         GenericTypeInterner::new(),
     );
     let errors = result.unwrap_err().contract_errors;
-    // true와 false 타겟 모두 오류여야 한다.
+    // Both the true and false targets should produce errors.
     let oob_count = errors
         .iter()
         .filter(|error| matches!(error, VerifyError::JumpOutOfBounds { .. }))
@@ -867,10 +889,10 @@ fn verify_error_conditional_jump_out_of_bounds() {
     assert_eq!(oob_count, 2, "expected 2 JumpOutOfBounds, got {:?}", errors);
 }
 
-/// UnboundSlot — 초기화되지 않은 슬롯을 Call의 입력으로 사용한다.
+/// UnboundSlot: an uninitialized slot is used as a Call input.
 #[test]
 fn verify_error_unbound_slot() {
-    // slot 0은 Bind, slot 1은 미초기화. AddInteger(slot0, slot1) → slot1 UnboundSlot.
+    // Slot 0 is bound and slot 1 is uninitialized. AddInteger(slot0, slot1) should report slot1 as UnboundSlot.
     let result = analyze_single(
         1,
         vec![],
@@ -886,13 +908,13 @@ fn verify_error_unbound_slot() {
                 slot: 1,
                 type_name: PrimitiveType::Integer,
                 value: Literal::Integer(1),
-            }, // 타입 힌트
+            }, // Type hint
             Instruction::Bind {
                 slot: 2,
                 type_name: PrimitiveType::Integer,
                 value: Literal::Integer(1),
-            }, // 타입 힌트
-            // 이후 ConditionalJump로 slot1 초기화 명령을 건너뜀
+            }, // Type hint
+            // A later ConditionalJump skips the instruction that initializes slot1.
             Instruction::Bind {
                 slot: 3,
                 type_name: PrimitiveType::Boolean,
@@ -907,7 +929,7 @@ fn verify_error_unbound_slot() {
                 slot: 1,
                 type_name: PrimitiveType::Integer,
                 value: Literal::Integer(5),
-            }, // 건너뜀 (index 5)
+            }, // Skipped (index 5)
             Instruction::Call {
                 function_name: Functions::AddInteger,
                 generic_arguments: Box::new([]),
@@ -917,18 +939,18 @@ fn verify_error_unbound_slot() {
         ],
         GenericTypeInterner::new(),
     );
-    // ContractVerifier는 선형 패스이므로 ConditionalJump 없이도 Bind 순서로 판단.
-    // 명령 2(Bind slot1=1)가 명령 5(Bind slot1=5)보다 먼저 오므로 초기화 순서 보장됨.
-    // 따라서 UnboundSlot을 유발하려면 slot1 Bind가 없는 상태에서 읽어야 한다.
+    // ContractVerifier makes a linear pass and determines initialization from Bind order, even without ConditionalJump.
+    // Instruction 2 (Bind slot1=1) precedes instruction 5 (Bind slot1=5), so slot1 is considered initialized.
+    // To trigger UnboundSlot, read slot1 without any preceding Bind.
     //
-    // 더 직접적인 케이스: slot1 힌트 없이 direct read.
+    // Use a direct read with no slot1 hint instead.
     let result2 = analyze_single(
         1,
         vec![
             integer_expression(),
             integer_expression(),
             integer_expression(),
-        ], // slot 1 선언 (힌트)
+        ], // Declares slot 1 as a type hint.
         vec![],
         vec![],
         vec![
@@ -937,7 +959,7 @@ fn verify_error_unbound_slot() {
                 type_name: PrimitiveType::Integer,
                 value: Literal::Integer(1),
             },
-            // slot 1을 초기화하지 않고 바로 읽는다.
+            // Read slot 1 without initializing it.
             Instruction::Call {
                 function_name: Functions::AddInteger,
                 generic_arguments: Box::new([]),
@@ -957,10 +979,10 @@ fn verify_error_unbound_slot() {
     );
 }
 
-/// ArgumentCountMismatch — Call에 넘기는 입력 수가 시그니처와 다르다.
+/// ArgumentCountMismatch: the number of Call inputs differs from the signature.
 #[test]
 fn verify_error_argument_count_mismatch() {
-    // AddInteger는 입력 2개인데 1개만 넘긴다.
+    // AddInteger expects two inputs, but only one is supplied.
     let result = analyze_single(
         1,
         vec![],
@@ -996,7 +1018,7 @@ fn verify_error_argument_count_mismatch() {
     );
 }
 
-/// OutputCountMismatch — Call에 넘기는 출력 슬롯 수가 시그니처와 다르다.
+/// OutputCountMismatch: the number of Call output slots differs from the signature.
 #[test]
 fn verify_error_output_count_mismatch() {
     let result = analyze_single(
@@ -1035,10 +1057,10 @@ fn verify_error_output_count_mismatch() {
     )));
 }
 
-/// GenericArgumentCountMismatch — generic_arguments 수가 시그니처와 다르다.
+/// GenericArgumentCountMismatch: the number of generic_arguments differs from the signature.
 #[test]
 fn verify_error_generic_argument_count_mismatch() {
-    // VectorNew<T>는 generic 1개인데 2개를 넘긴다.
+    // VectorNew<T> expects one generic argument, but two are supplied.
     let mut interner = GenericTypeInterner::new();
     let integer_vector = vector_expression(integer_expression(), &mut interner);
     let result = analyze_single(
@@ -1048,17 +1070,17 @@ fn verify_error_generic_argument_count_mismatch() {
         vec![],
         vec![Instruction::Call {
             function_name: Functions::VectorNew,
-            generic_arguments: Box::new([integer_expression(), integer_expression()]), // 2개 (1개만 허용)
+            generic_arguments: Box::new([integer_expression(), integer_expression()]), // Two supplied; only one is allowed.
             inputs: vec![],
             outputs: vec![0],
         }],
         interner,
     );
-    let errors = result.unwrap_err().contract_errors;
+    let errors = result.unwrap_err().inference_errors;
     assert!(
         errors.iter().any(|error| matches!(
             error,
-            VerifyError::GenericArgumentCountMismatch {
+            InferenceError::GenericArgumentCountMismatch {
                 expected: 1,
                 found: 2,
                 ..
@@ -1069,10 +1091,227 @@ fn verify_error_generic_argument_count_mismatch() {
     );
 }
 
-/// SignatureTypeMismatch — Call 입력 슬롯의 타입이 시그니처와 맞지 않는다.
+#[test]
+fn inference_rejects_generic_conflict_with_callsite_details() {
+    let mut interner = GenericTypeInterner::new();
+    let integer_vector = vector_expression(integer_expression(), &mut interner);
+    let result = analyze_single(
+        1,
+        vec![integer_vector],
+        vec![],
+        vec![],
+        vec![
+            Instruction::Call {
+                function_name: Functions::VectorNew,
+                generic_arguments: Box::new([integer_expression()]),
+                inputs: vec![],
+                outputs: vec![0],
+            },
+            Instruction::Bind {
+                slot: 1,
+                type_name: PrimitiveType::String,
+                value: Literal::String("x".into()),
+            },
+            Instruction::Call {
+                function_name: Functions::VectorPush,
+                generic_arguments: Box::new([]),
+                inputs: vec![0, 1],
+                outputs: vec![0],
+            },
+        ],
+        interner,
+    );
+    let errors = result.unwrap_err().inference_errors;
+    assert!(errors.iter().any(|error| matches!(
+        error,
+        InferenceError::GenericInferenceConflict {
+            function_identifier: 1,
+            instruction_pointer: 2,
+            generic_index: 0,
+            existing: super::super::types::ConcreteType::Primitive(PrimitiveType::Integer),
+            inferred: super::super::types::ConcreteType::Primitive(PrimitiveType::String),
+            ..
+        }
+    )));
+}
+
+#[test]
+fn inference_rejects_defined_call_generic_conflict() {
+    let generic = TypeExpression::Generic(crate::virtual_machine::types::GenericIdentifier(41));
+    let callee = ExpressionFunctionMetadata {
+        function_identifier: 2,
+        slot_types: vec![integer_expression(), integer_expression()],
+        input_types: vec![generic.clone(), generic],
+        output_types: vec![],
+    };
+    let caller = ExpressionFunctionMetadata {
+        function_identifier: 1,
+        slot_types: vec![integer_expression(), string_expression()],
+        input_types: vec![],
+        output_types: vec![],
+    };
+    let callee_body: Arc<[ExpressionInstruction]> = Arc::from(vec![]);
+    let caller_body: Arc<[ExpressionInstruction]> = Arc::from(vec![
+        Instruction::Bind {
+            slot: 0,
+            type_name: PrimitiveType::Integer,
+            value: Literal::Integer(1),
+        },
+        Instruction::Bind {
+            slot: 1,
+            type_name: PrimitiveType::String,
+            value: Literal::String("x".into()),
+        },
+        Instruction::DefinedCall {
+            function_identifier: 2,
+            generic_arguments: Box::new([]),
+            inputs: vec![0, 1],
+            outputs: vec![],
+        },
+    ]);
+    let result = analyze(
+        &[(caller, caller_body), (callee, callee_body)],
+        GenericTypeInterner::new(),
+    );
+    assert!(
+        result
+            .unwrap_err()
+            .inference_errors
+            .iter()
+            .any(|error| matches!(
+                error,
+                InferenceError::GenericInferenceConflict {
+                    function_identifier: 1,
+                    instruction_pointer: 2,
+                    generic_index: 0,
+                    ..
+                }
+            ))
+    );
+}
+
+#[test]
+fn explicit_unit_generic_is_valid_and_unresolved_generic_is_not_unit() {
+    let unit = TypeExpression::Primitive(PrimitiveType::Unit);
+    let mut interner = GenericTypeInterner::new();
+    let unit_vector = vector_expression(unit.clone(), &mut interner);
+    let good = analyze_single(
+        1,
+        vec![unit_vector.clone()],
+        vec![],
+        vec![],
+        vec![Instruction::Call {
+            function_name: Functions::VectorNew,
+            generic_arguments: Box::new([unit]),
+            inputs: vec![],
+            outputs: vec![0],
+        }],
+        interner,
+    );
+    assert!(
+        good.is_ok(),
+        "explicit Unit is a valid concrete generic type"
+    );
+
+    let unresolved = analyze_single(
+        1,
+        vec![],
+        vec![],
+        vec![],
+        vec![Instruction::Call {
+            function_name: Functions::VectorNew,
+            generic_arguments: Box::new([]),
+            inputs: vec![],
+            outputs: vec![0],
+        }],
+        GenericTypeInterner::new(),
+    );
+    assert!(
+        unresolved
+            .unwrap_err()
+            .inference_errors
+            .iter()
+            .any(|error| matches!(
+                error,
+                InferenceError::UnresolvedGenericArgument {
+                    generic_index: 0,
+                    ..
+                }
+            ))
+    );
+}
+
+#[test]
+fn contract_cfg_requires_initialization_on_every_branch() {
+    let result = analyze_single(
+        1,
+        vec![boolean_expression()],
+        vec![boolean_expression()],
+        vec![],
+        vec![
+            Instruction::ConditionalJump {
+                condition: 0,
+                true_target_position: 1,
+                false_target_position: 2,
+            },
+            Instruction::Bind {
+                slot: 1,
+                type_name: PrimitiveType::Boolean,
+                value: Literal::Boolean(true),
+            },
+            Instruction::Jump { target_position: 3 },
+            Instruction::Call {
+                function_name: Functions::Not,
+                generic_arguments: Box::new([]),
+                inputs: vec![1],
+                outputs: vec![2],
+            },
+        ],
+        GenericTypeInterner::new(),
+    );
+    let errors = result.unwrap_err().contract_errors;
+    assert!(errors.iter().any(|error| matches!(
+        error,
+        VerifyError::UnboundSlot {
+            instruction_pointer: 3,
+            slot: 1
+        }
+    )));
+}
+
+#[test]
+fn output_function_must_return_on_all_reachable_paths() {
+    let result = analyze_single(
+        1,
+        vec![integer_expression()],
+        vec![],
+        vec![integer_expression()],
+        vec![Instruction::Bind {
+            slot: 0,
+            type_name: PrimitiveType::Integer,
+            value: Literal::Integer(1),
+        }],
+        GenericTypeInterner::new(),
+    );
+    assert!(
+        result
+            .unwrap_err()
+            .contract_errors
+            .iter()
+            .any(|error| matches!(
+                error,
+                VerifyError::MissingReturn {
+                    function_identifier: 1,
+                    ..
+                }
+            ))
+    );
+}
+
+/// SignatureTypeMismatch: a Call input slot type does not match the signature.
 #[test]
 fn verify_error_signature_type_mismatch_input() {
-    // AddInteger는 Integer 입력이 필요한데 Boolean을 넘긴다.
+    // AddInteger requires Integer inputs, but a Boolean is supplied.
     let result = analyze_single(
         1,
         vec![],
@@ -1108,11 +1347,11 @@ fn verify_error_signature_type_mismatch_input() {
     );
 }
 
-/// TypeMismatch — DefinedCall outputs 슬롯의 타입이 callee 반환 타입과 다르다.
+/// TypeMismatch: a DefinedCall output slot type differs from the callee's return type.
 #[test]
 fn verify_error_type_mismatch_in_slot_types() {
-    // caller: slot 0=Integer, slot 1=Boolean(힌트). callee는 Integer를 반환.
-    // DefinedCall outputs=[1] → slot 1(Boolean)에 Integer 결과 쓰기 → TypeMismatch.
+    // Caller: slot 0=Integer, slot 1=Boolean (hint). The callee returns Integer.
+    // DefinedCall outputs=[1] writes an Integer result to Boolean slot 1, causing TypeMismatch.
     let caller = ExpressionFunctionMetadata {
         function_identifier: 1,
         slot_types: vec![integer_expression(), boolean_expression()], // slot 1 = Boolean
@@ -1129,14 +1368,14 @@ fn verify_error_type_mismatch_in_slot_types() {
             function_identifier: 2,
             generic_arguments: Box::new([]),
             inputs: vec![0],
-            outputs: vec![1], // slot 1은 Boolean인데 callee는 Integer 반환
+            outputs: vec![1], // Slot 1 is Boolean, but the callee returns Integer.
         },
     ]);
     let callee = ExpressionFunctionMetadata {
         function_identifier: 2,
         slot_types: vec![],
         input_types: vec![integer_expression()],
-        output_types: vec![integer_expression()], // Integer 반환
+        output_types: vec![integer_expression()], // Returns Integer.
     };
     let callee_instructions: Arc<[ExpressionInstruction]> =
         Arc::from(vec![Instruction::ReturnDefinedCall {
@@ -1157,12 +1396,11 @@ fn verify_error_type_mismatch_in_slot_types() {
     );
 }
 
-/// InvalidLiteral — Bind의 literal 값과 type_name이 불일치한다.
+/// InvalidLiteral: the Bind literal does not match type_name.
 #[test]
 fn verify_error_invalid_literal() {
-    // type_name=Integer인데 value=Boolean(true)
-    // analyze는 TypeInference → slot 타입을 Integer로 추론한 후
-    // ContractVerifier가 literal 불일치를 감지한다.
+    // type_name is Integer, but value is Boolean(true).
+    // analyze infers the slot type as Integer, then ContractVerifier detects the literal mismatch.
     let result = analyze_single(
         1,
         vec![integer_expression()],
@@ -1185,7 +1423,7 @@ fn verify_error_invalid_literal() {
     );
 }
 
-/// CanNotFoundDefinedFunction — DefinedCall이 등록되지 않은 함수를 참조한다.
+/// CanNotFoundDefinedFunction: DefinedCall references an unregistered function.
 #[test]
 fn verify_error_cannot_find_defined_function() {
     let result = analyze_single(
@@ -1194,7 +1432,7 @@ fn verify_error_cannot_find_defined_function() {
         vec![],
         vec![],
         vec![Instruction::DefinedCall {
-            function_identifier: 999, // 존재하지 않는 함수
+            function_identifier: 999, // No such function exists.
             generic_arguments: Box::new([]),
             inputs: vec![],
             outputs: vec![],
@@ -1215,7 +1453,7 @@ fn verify_error_cannot_find_defined_function() {
     );
 }
 
-/// DefinedFunctionArgumentCountMismatch — DefinedCall 입력 수가 callee와 다르다.
+/// DefinedFunctionArgumentCountMismatch: the number of DefinedCall inputs differs from the callee's parameters.
 #[test]
 fn verify_error_defined_function_argument_count_mismatch() {
     let caller = ExpressionFunctionMetadata {
@@ -1233,14 +1471,14 @@ fn verify_error_defined_function_argument_count_mismatch() {
         Instruction::DefinedCall {
             function_identifier: 2,
             generic_arguments: Box::new([]),
-            inputs: vec![0, 0], // 2개 전달, callee는 1개 기대
+            inputs: vec![0, 0], // Supplies two; the callee expects one.
             outputs: vec![1],
         },
     ]);
     let callee = ExpressionFunctionMetadata {
         function_identifier: 2,
         slot_types: vec![],
-        input_types: vec![integer_expression()], // 1개만 기대
+        input_types: vec![integer_expression()], // Expects one.
         output_types: vec![integer_expression()],
     };
     let callee_instructions: Arc<[ExpressionInstruction]> =
@@ -1267,7 +1505,7 @@ fn verify_error_defined_function_argument_count_mismatch() {
     );
 }
 
-/// DefinedFunctionReturnCountMismatch — DefinedCall outputs 수가 callee와 다르다.
+/// DefinedFunctionReturnCountMismatch: the number of DefinedCall outputs differs from the callee's returns.
 #[test]
 fn verify_error_defined_function_return_count_mismatch() {
     let caller = ExpressionFunctionMetadata {
@@ -1286,14 +1524,14 @@ fn verify_error_defined_function_return_count_mismatch() {
             function_identifier: 2,
             generic_arguments: Box::new([]),
             inputs: vec![0],
-            outputs: vec![], // 0개 받으려 하지만 callee는 1개 반환
+            outputs: vec![], // Receives none, but the callee returns one.
         },
     ]);
     let callee = ExpressionFunctionMetadata {
         function_identifier: 2,
         slot_types: vec![],
         input_types: vec![integer_expression()],
-        output_types: vec![integer_expression()], // 1개 반환
+        output_types: vec![integer_expression()], // Returns one.
     };
     let callee_instructions: Arc<[ExpressionInstruction]> =
         Arc::from(vec![Instruction::ReturnDefinedCall {
@@ -1319,7 +1557,7 @@ fn verify_error_defined_function_return_count_mismatch() {
     );
 }
 
-/// ReturnFunctionMismatch — ReturnDefinedCall의 function_identifier가 현재 함수와 다르다.
+/// ReturnFunctionMismatch: ReturnDefinedCall's function_identifier differs from the current function.
 #[test]
 fn verify_error_return_function_mismatch() {
     let first_function_metadata = ExpressionFunctionMetadata {
@@ -1335,7 +1573,7 @@ fn verify_error_return_function_mismatch() {
             value: Literal::Integer(0),
         },
         Instruction::ReturnDefinedCall {
-            function_identifier: 2, // 현재 함수 식별자는 1인데 2를 가리킴
+            function_identifier: 2, // The current function identifier is 1, but this points to 2.
             outputs: vec![0],
         },
     ]);
@@ -1378,15 +1616,15 @@ fn verify_error_return_function_mismatch() {
     );
 }
 
-/// SlotOutOfBounds — ReturnDefinedCall에서 존재하지 않는 슬롯을 읽으려 한다.
+/// SlotOutOfBounds: ReturnDefinedCall attempts to read a nonexistent slot.
 ///
-/// # 비고
-/// TypeInference는 DefinedCall/Call 명령어를 보고 출력 슬롯을 자동으로 채우므로,
-/// `slot_types` 힌트 부족만으로는 SlotOutOfBounds를 유발할 수 없다.
-/// ReturnDefinedCall의 `outputs` 슬롯이 선언된 slot_types 범위를 벗어날 때 발생한다.
+/// # Notes
+/// TypeInference fills output slots from DefinedCall and Call instructions,
+/// so missing `slot_types` hints alone cannot cause SlotOutOfBounds.
+/// The error occurs when a ReturnDefinedCall output is outside the declared slot_types range.
 #[test]
 fn verify_error_slot_out_of_bounds() {
-    // callee: slot 0만 존재하는데 ReturnDefinedCall에서 slot 1을 반환하려 한다.
+    // The callee has only slot 0 but attempts to return slot 1 from ReturnDefinedCall.
     let caller = ExpressionFunctionMetadata {
         function_identifier: 1,
         slot_types: vec![],
@@ -1402,7 +1640,7 @@ fn verify_error_slot_out_of_bounds() {
         }]);
     let callee = ExpressionFunctionMetadata {
         function_identifier: 2,
-        slot_types: vec![integer_expression()], // slot 0만 선언
+        slot_types: vec![integer_expression()], // Declares only slot 0.
         input_types: vec![],
         output_types: vec![integer_expression()],
     };
@@ -1412,7 +1650,7 @@ fn verify_error_slot_out_of_bounds() {
             type_name: PrimitiveType::Integer,
             value: Literal::Integer(1),
         },
-        // slot 1은 존재하지 않는데 ReturnDefinedCall outputs=[1]
+        // Slot 1 does not exist, but ReturnDefinedCall outputs=[1].
         Instruction::ReturnDefinedCall {
             function_identifier: 2,
             outputs: vec![1],
@@ -1432,10 +1670,10 @@ fn verify_error_slot_out_of_bounds() {
     );
 }
 
-/// 여러 종류의 contract 오류가 한 번의 analyze 호출에서 동시에 보고된다.
+/// Multiple contract errors are reported by a single call to analyze.
 #[test]
 fn verify_error_multiple_errors_in_one_pass() {
-    // JumpOutOfBounds + ArgumentCountMismatch 동시 발생
+    // Trigger JumpOutOfBounds and ArgumentCountMismatch together.
     let result = analyze_single(
         1,
         vec![],
@@ -1452,7 +1690,7 @@ fn verify_error_multiple_errors_in_one_pass() {
                 generic_arguments: Box::new([]),
                 inputs: vec![0],
                 outputs: vec![1],
-            }, // 인수 1개 (2개 필요)
+            }, // One argument supplied; two are required.
             Instruction::Jump {
                 target_position: 99,
             },
@@ -1474,4 +1712,657 @@ fn verify_error_multiple_errors_in_one_pass() {
         "missing JumpOutOfBounds in {:?}",
         errors
     );
+}
+
+// =============================================================================
+// Map and Tuple inference and verification cases
+// =============================================================================
+
+/// Generic inference and verification succeed for Map CRUD, length, and key lookup operations.
+#[test]
+fn ok_map_crud_and_queries() {
+    let mut interner = GenericTypeInterner::new();
+    let string_to_integer_map =
+        map_expression(string_expression(), integer_expression(), &mut interner);
+
+    let result = analyze_single(
+        1,
+        vec![],
+        vec![],
+        vec![],
+        vec![
+            Instruction::Call {
+                function_name: Functions::MapNew,
+                generic_arguments: Box::new([string_expression(), integer_expression()]),
+                inputs: vec![],
+                outputs: vec![0],
+            },
+            Instruction::Bind {
+                slot: 1,
+                type_name: PrimitiveType::String,
+                value: Literal::String("hp".into()),
+            },
+            Instruction::Bind {
+                slot: 2,
+                type_name: PrimitiveType::Integer,
+                value: Literal::Integer(100),
+            },
+            Instruction::Call {
+                function_name: Functions::MapInsert,
+                generic_arguments: Box::new([]),
+                inputs: vec![0, 1, 2],
+                outputs: vec![3],
+            },
+            Instruction::Call {
+                function_name: Functions::MapUpdate,
+                generic_arguments: Box::new([]),
+                inputs: vec![3, 1, 2],
+                outputs: vec![4, 5],
+            },
+            Instruction::Call {
+                function_name: Functions::MapGet,
+                generic_arguments: Box::new([]),
+                inputs: vec![4, 1],
+                outputs: vec![6],
+            },
+            Instruction::Call {
+                function_name: Functions::MapContainsKey,
+                generic_arguments: Box::new([]),
+                inputs: vec![4, 1],
+                outputs: vec![7],
+            },
+            Instruction::Call {
+                function_name: Functions::MapLength,
+                generic_arguments: Box::new([]),
+                inputs: vec![4],
+                outputs: vec![8],
+            },
+            Instruction::Call {
+                function_name: Functions::MapKeys,
+                generic_arguments: Box::new([]),
+                inputs: vec![4],
+                outputs: vec![9],
+            },
+            Instruction::Call {
+                function_name: Functions::MapRemove,
+                generic_arguments: Box::new([]),
+                inputs: vec![4, 1],
+                outputs: vec![10, 11],
+            },
+        ],
+        interner,
+    );
+
+    let analyzed = result.unwrap_or_else(|failure| panic!("{failure:?}"));
+    let metadata = &analyzed.functions[0].0;
+    assert_eq!(metadata.slot_types.len(), 12);
+    assert_eq!(
+        format!("{:?}", metadata.slot_types[0]),
+        format!("{:?}", metadata.slot_types[3])
+    );
+    let _ = string_to_integer_map;
+}
+
+/// Passing an invalid key type to MapInsert raises SignatureTypeMismatch.
+#[test]
+fn verify_error_map_key_type_mismatch() {
+    let mut interner = GenericTypeInterner::new();
+    let string_to_integer_map =
+        map_expression(string_expression(), integer_expression(), &mut interner);
+
+    let result = analyze_single(
+        1,
+        vec![
+            string_to_integer_map,
+            integer_expression(),
+            integer_expression(),
+        ],
+        vec![],
+        vec![],
+        vec![
+            Instruction::Call {
+                function_name: Functions::MapNew,
+                generic_arguments: Box::new([string_expression(), integer_expression()]),
+                inputs: vec![],
+                outputs: vec![0],
+            },
+            Instruction::Bind {
+                slot: 1,
+                type_name: PrimitiveType::Integer,
+                value: Literal::Integer(1),
+            },
+            Instruction::Bind {
+                slot: 2,
+                type_name: PrimitiveType::Integer,
+                value: Literal::Integer(2),
+            },
+            Instruction::Call {
+                function_name: Functions::MapInsert,
+                generic_arguments: Box::new([string_expression(), integer_expression()]),
+                inputs: vec![0, 1, 2],
+                outputs: vec![0],
+            },
+        ],
+        interner,
+    );
+
+    let errors = result.unwrap_err().contract_errors;
+    assert!(
+        errors
+            .iter()
+            .any(|error| matches!(error, VerifyError::SignatureTypeMismatch { slot: 1, .. })),
+        "expected SignatureTypeMismatch for key slot 1, got {:?}",
+        errors
+    );
+}
+
+/// Passing an invalid value type to MapInsert raises SignatureTypeMismatch.
+#[test]
+fn verify_error_map_value_type_mismatch() {
+    let mut interner = GenericTypeInterner::new();
+    let string_to_integer_map =
+        map_expression(string_expression(), integer_expression(), &mut interner);
+
+    let result = analyze_single(
+        1,
+        vec![
+            string_to_integer_map,
+            string_expression(),
+            boolean_expression(),
+        ],
+        vec![],
+        vec![],
+        vec![
+            Instruction::Call {
+                function_name: Functions::MapNew,
+                generic_arguments: Box::new([string_expression(), integer_expression()]),
+                inputs: vec![],
+                outputs: vec![0],
+            },
+            Instruction::Bind {
+                slot: 1,
+                type_name: PrimitiveType::String,
+                value: Literal::String("k".into()),
+            },
+            Instruction::Bind {
+                slot: 2,
+                type_name: PrimitiveType::Boolean,
+                value: Literal::Boolean(true),
+            },
+            Instruction::Call {
+                function_name: Functions::MapInsert,
+                generic_arguments: Box::new([]),
+                inputs: vec![0, 1, 2],
+                outputs: vec![0],
+            },
+        ],
+        interner,
+    );
+
+    let errors = result.unwrap_err().inference_errors;
+    assert!(
+        errors.iter().any(|error| matches!(
+            error,
+            InferenceError::GenericInferenceConflict {
+                generic_index: 1,
+                ..
+            }
+        )),
+        "expected SignatureTypeMismatch for value slot 2, got {:?}",
+        errors
+    );
+}
+
+/// Infers TupleGet output types from per-position tuple types and indexes by Slot number.
+#[test]
+fn ok_tuple_crud_and_per_index_inference() {
+    let mut interner = GenericTypeInterner::new();
+    let tuple_type = tuple_expression(
+        vec![
+            integer_expression(),
+            string_expression(),
+            boolean_expression(),
+        ],
+        &mut interner,
+    );
+
+    // slot 0: Tuple, slot 1: Integer(10), slot 2: String("abc"), slot 3: Boolean(true)
+    // Verify inference for slots 4..=8 without slot_types declarations.
+    let result = analyze_single(
+        1,
+        vec![],
+        vec![],
+        vec![],
+        vec![
+            Instruction::Call {
+                function_name: Functions::TupleNew,
+                generic_arguments: Box::new([tuple_type]),
+                inputs: vec![],
+                outputs: vec![0],
+            },
+            Instruction::Bind {
+                slot: 1,
+                type_name: PrimitiveType::Integer,
+                value: Literal::Integer(10),
+            },
+            Instruction::Bind {
+                slot: 2,
+                type_name: PrimitiveType::String,
+                value: Literal::String("abc".into()),
+            },
+            Instruction::Bind {
+                slot: 3,
+                type_name: PrimitiveType::Boolean,
+                value: Literal::Boolean(true),
+            },
+            // Index 0 (slot number 0 encodes Tuple index 0).
+            Instruction::Call {
+                function_name: Functions::TupleSet,
+                generic_arguments: Box::new([]),
+                inputs: vec![0, 0, 1],
+                outputs: vec![0],
+            },
+            // Index 1 (slot number 1 encodes Tuple index 1, regardless of local slot 1's Integer type).
+            Instruction::Call {
+                function_name: Functions::TupleSet,
+                generic_arguments: Box::new([]),
+                inputs: vec![0, 1, 2],
+                outputs: vec![0],
+            },
+            // Index 2 (slot number 2 encodes Tuple index 2, regardless of local slot 2's String type).
+            Instruction::Call {
+                function_name: Functions::TupleSet,
+                generic_arguments: Box::new([]),
+                inputs: vec![0, 2, 3],
+                outputs: vec![0],
+            },
+            Instruction::Call {
+                function_name: Functions::TupleLength,
+                generic_arguments: Box::new([]),
+                inputs: vec![0],
+                outputs: vec![4],
+            },
+            Instruction::Call {
+                function_name: Functions::TupleGet,
+                generic_arguments: Box::new([]),
+                inputs: vec![0, 0],
+                outputs: vec![5],
+            },
+            Instruction::Call {
+                function_name: Functions::TupleGet,
+                generic_arguments: Box::new([]),
+                inputs: vec![0, 1],
+                outputs: vec![6],
+            },
+            Instruction::Call {
+                function_name: Functions::TupleGet,
+                generic_arguments: Box::new([]),
+                inputs: vec![0, 2],
+                outputs: vec![7],
+            },
+            Instruction::Call {
+                function_name: Functions::TupleIsFilled,
+                generic_arguments: Box::new([]),
+                inputs: vec![0, 2],
+                outputs: vec![8],
+            },
+            Instruction::Call {
+                function_name: Functions::TupleRemove,
+                generic_arguments: Box::new([]),
+                inputs: vec![0, 1],
+                outputs: vec![0, 9],
+            },
+        ],
+        interner,
+    );
+
+    let analyzed = result.unwrap_or_else(|failure| panic!("{failure:?}"));
+    let slot_types = &analyzed.functions[0].0.slot_types;
+    assert_eq!(
+        slot_types[4],
+        super::super::types::ConcreteType::Primitive(PrimitiveType::Integer)
+    );
+    assert_eq!(
+        slot_types[5],
+        super::super::types::ConcreteType::Primitive(PrimitiveType::Integer)
+    );
+    assert_eq!(
+        slot_types[6],
+        super::super::types::ConcreteType::Primitive(PrimitiveType::String)
+    );
+    assert_eq!(
+        slot_types[7],
+        super::super::types::ConcreteType::Primitive(PrimitiveType::Boolean)
+    );
+    assert_eq!(
+        slot_types[8],
+        super::super::types::ConcreteType::Primitive(PrimitiveType::Boolean)
+    );
+    assert!(matches!(
+        slot_types[9],
+        super::super::types::ConcreteType::Option(_)
+    ));
+}
+
+/// A Tuple index slot number is allowed when it is within the Tuple length, even if it exceeds the local slot count.
+/// It does not add an entry to the local slot type table.
+#[test]
+fn ok_tuple_index_does_not_require_local_slot() {
+    let mut interner = GenericTypeInterner::new();
+    let tuple_type = tuple_expression(
+        vec![
+            integer_expression(),
+            integer_expression(),
+            integer_expression(),
+            string_expression(),
+        ],
+        &mut interner,
+    );
+
+    // Only local slots 0 (Tuple) and 1 (String) exist, but this accesses Tuple index 3.
+    let result = analyze_single(
+        1,
+        vec![],
+        vec![],
+        vec![],
+        vec![
+            Instruction::Call {
+                function_name: Functions::TupleNew,
+                generic_arguments: Box::new([tuple_type]),
+                inputs: vec![],
+                outputs: vec![0],
+            },
+            Instruction::Call {
+                function_name: Functions::TupleGet,
+                generic_arguments: Box::new([]),
+                inputs: vec![0, 3],
+                outputs: vec![1],
+            },
+        ],
+        interner,
+    );
+
+    let analyzed = result.unwrap_or_else(|failure| panic!("{failure:?}"));
+    let slot_types = &analyzed.functions[0].0.slot_types;
+    assert_eq!(slot_types.len(), 2);
+    assert_eq!(
+        slot_types[1],
+        super::super::types::ConcreteType::Primitive(PrimitiveType::String)
+    );
+}
+
+/// Verification fails when inserting a value whose type differs from the declared type at that Tuple position.
+#[test]
+fn verify_error_tuple_set_wrong_element_type() {
+    let mut interner = GenericTypeInterner::new();
+    let tuple_type = tuple_expression(
+        vec![integer_expression(), string_expression()],
+        &mut interner,
+    );
+
+    let result = analyze_single(
+        1,
+        vec![],
+        vec![],
+        vec![],
+        vec![
+            Instruction::Call {
+                function_name: Functions::TupleNew,
+                generic_arguments: Box::new([tuple_type]),
+                inputs: vec![],
+                outputs: vec![0],
+            },
+            Instruction::Bind {
+                slot: 1,
+                type_name: PrimitiveType::Integer,
+                value: Literal::Integer(99),
+            },
+            // Index 1 requires String, but this attempts to insert Integer from slot 1.
+            Instruction::Call {
+                function_name: Functions::TupleSet,
+                generic_arguments: Box::new([]),
+                inputs: vec![0, 1, 1],
+                outputs: vec![0],
+            },
+        ],
+        interner,
+    );
+
+    let errors = result.unwrap_err().contract_errors;
+    assert!(
+        errors
+            .iter()
+            .any(|error| matches!(error, VerifyError::SignatureTypeMismatch { slot: 1, .. })),
+        "expected SignatureTypeMismatch for slot 1, got {:?}",
+        errors
+    );
+}
+
+/// Verification fails when a TupleGet result is written to a slot with a different type.
+#[test]
+fn verify_error_tuple_get_wrong_output_type() {
+    let mut interner = GenericTypeInterner::new();
+    let tuple_type = tuple_expression(
+        vec![integer_expression(), string_expression()],
+        &mut interner,
+    );
+
+    let result = analyze_single(
+        1,
+        vec![],
+        vec![],
+        vec![],
+        vec![
+            Instruction::Call {
+                function_name: Functions::TupleNew,
+                generic_arguments: Box::new([tuple_type]),
+                inputs: vec![],
+                outputs: vec![0],
+            },
+            Instruction::Bind {
+                slot: 1,
+                type_name: PrimitiveType::Integer,
+                value: Literal::Integer(5),
+            },
+            // Index 1 is String, but AddInteger causes slot 2 to be inferred as Integer.
+            Instruction::Call {
+                function_name: Functions::TupleGet,
+                generic_arguments: Box::new([]),
+                inputs: vec![0, 1],
+                outputs: vec![2],
+            },
+            Instruction::Call {
+                function_name: Functions::AddInteger,
+                generic_arguments: Box::new([]),
+                inputs: vec![1, 2],
+                outputs: vec![3],
+            },
+        ],
+        interner,
+    );
+
+    let errors = result.unwrap_err().contract_errors;
+    assert!(
+        errors
+            .iter()
+            .any(|error| matches!(error, VerifyError::SignatureTypeMismatch { slot: 2, .. })),
+        "expected SignatureTypeMismatch for slot 2, got {:?}",
+        errors
+    );
+}
+
+/// Supplying an incorrect explicit generic element type to TupleGet raises TupleElementTypeMismatch.
+#[test]
+fn verify_error_tuple_explicit_element_mismatch() {
+    let mut interner = GenericTypeInterner::new();
+    let tuple_type = tuple_expression(
+        vec![integer_expression(), string_expression()],
+        &mut interner,
+    );
+
+    let result = analyze_single(
+        1,
+        vec![tuple_type.clone(), integer_expression()],
+        vec![],
+        vec![],
+        vec![
+            Instruction::Call {
+                function_name: Functions::TupleNew,
+                generic_arguments: Box::new([tuple_type.clone()]),
+                inputs: vec![],
+                outputs: vec![0],
+            },
+            Instruction::Call {
+                function_name: Functions::TupleGet,
+                generic_arguments: Box::new([tuple_type, integer_expression()]),
+                inputs: vec![0, 1],
+                outputs: vec![1],
+            },
+        ],
+        interner,
+    );
+
+    let errors = result.unwrap_err().contract_errors;
+    assert!(
+        errors.iter().any(|error| matches!(
+            error,
+            VerifyError::TupleElementTypeMismatch { index: 1, .. }
+        )),
+        "expected TupleElementTypeMismatch at index 1, got {:?}",
+        errors
+    );
+}
+
+/// Passing a Slot number outside the Tuple length as an index raises TupleIndexOutOfBounds.
+#[test]
+fn verify_error_tuple_index_out_of_bounds() {
+    let mut interner = GenericTypeInterner::new();
+    let tuple_type = tuple_expression(
+        vec![integer_expression(), string_expression()],
+        &mut interner,
+    );
+
+    let result = analyze_single(
+        1,
+        vec![],
+        vec![],
+        vec![],
+        vec![
+            Instruction::Call {
+                function_name: Functions::TupleNew,
+                generic_arguments: Box::new([tuple_type]),
+                inputs: vec![],
+                outputs: vec![0],
+            },
+            Instruction::Call {
+                function_name: Functions::TupleGet,
+                generic_arguments: Box::new([]),
+                inputs: vec![0, 2],
+                outputs: vec![1],
+            },
+        ],
+        interner,
+    );
+
+    let errors = result.unwrap_err().inference_errors;
+    assert!(
+        errors.iter().any(|error| matches!(
+            error,
+            InferenceError::TupleIndexOutOfBounds {
+                index: 2,
+                tuple_length: 2,
+                ..
+            }
+        )),
+        "expected TupleIndexOutOfBounds, got {:?}",
+        errors
+    );
+}
+
+/// Passing a non-Tuple type to a Tuple operation raises ExpectedTupleType.
+#[test]
+fn verify_error_expected_tuple_type() {
+    let result = analyze_single(
+        1,
+        vec![],
+        vec![],
+        vec![],
+        vec![Instruction::Call {
+            function_name: Functions::TupleNew,
+            generic_arguments: Box::new([integer_expression()]),
+            inputs: vec![],
+            outputs: vec![0],
+        }],
+        GenericTypeInterner::new(),
+    );
+
+    let errors = result.unwrap_err().contract_errors;
+    assert!(
+        errors
+            .iter()
+            .any(|error| matches!(error, VerifyError::ExpectedTupleType { .. })),
+        "expected ExpectedTupleType, got {:?}",
+        errors
+    );
+}
+
+/// Nested type inference and verification work for Map<Tuple, Vector>.
+#[test]
+fn ok_nested_map_with_tuple_key() {
+    let mut interner = GenericTypeInterner::new();
+    let key_tuple = tuple_expression(
+        vec![integer_expression(), string_expression()],
+        &mut interner,
+    );
+    let value_vec = vector_expression(boolean_expression(), &mut interner);
+    let nested_map = map_expression(key_tuple.clone(), value_vec.clone(), &mut interner);
+
+    let result = analyze_single(
+        1,
+        vec![],
+        vec![],
+        vec![],
+        vec![
+            Instruction::Call {
+                function_name: Functions::MapNew,
+                generic_arguments: Box::new([key_tuple.clone(), value_vec]),
+                inputs: vec![],
+                outputs: vec![0],
+            },
+            Instruction::Call {
+                function_name: Functions::TupleNew,
+                generic_arguments: Box::new([key_tuple]),
+                inputs: vec![],
+                outputs: vec![1],
+            },
+            Instruction::Bind {
+                slot: 2,
+                type_name: PrimitiveType::Integer,
+                value: Literal::Integer(7),
+            },
+            Instruction::Call {
+                function_name: Functions::TupleSet,
+                generic_arguments: Box::new([]),
+                inputs: vec![1, 0, 2],
+                outputs: vec![1],
+            },
+            Instruction::Call {
+                function_name: Functions::VectorNew,
+                generic_arguments: Box::new([boolean_expression()]),
+                inputs: vec![],
+                outputs: vec![3],
+            },
+            Instruction::Call {
+                function_name: Functions::MapInsert,
+                generic_arguments: Box::new([]),
+                inputs: vec![0, 1, 3],
+                outputs: vec![4],
+            },
+        ],
+        interner,
+    );
+
+    let analyzed = result.unwrap_or_else(|failure| panic!("{failure:?}"));
+    assert_eq!(analyzed.functions[0].0.slot_types.len(), 5);
+    let _ = nested_map;
 }

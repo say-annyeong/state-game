@@ -33,6 +33,132 @@ fn serialize_optional_object<T: Serialize, S: Serializer>(
     }
 }
 
+fn deserialize_optional_object<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OptionalObject<T> {
+        Empty(EmptyObject),
+        Value(T),
+    }
+
+    match OptionalObject::<T>::deserialize(deserializer)? {
+        OptionalObject::Empty(_) => Ok(None),
+        OptionalObject::Value(value) => Ok(Some(value)),
+    }
+}
+
+fn tree_node_to_wire(key: &(Identifier, Namespace), value: &TagTree) -> TagTreeNodeWire {
+    let children: Vec<_> = value
+        .tree
+        .iter()
+        .map(|entry| tree_node_to_wire(entry.key(), entry.value()))
+        .collect();
+    // A child whose identifier was omitted is an omitted built-in branch.
+    // If every child branch is omitted, omission can propagate to this node.
+    let all_children_are_omitted = children.iter().all(|child| child.identifier.is_none());
+    let can_omit_identifier = key.0.0.starts_with("builtin_")
+        && all_children_are_omitted
+        && is_known_builtin_namespace(&key.0, &key.1);
+
+    TagTreeNodeWire {
+        identifier: (!can_omit_identifier).then(|| key.0.clone()),
+        namespace: key.1.clone(),
+        children,
+    }
+}
+
+fn tree_node_from_wire(
+    node: TagTreeNodeWire,
+) -> Result<((Identifier, Namespace), TagTree), String> {
+    if node.identifier.is_none() && node.children.iter().any(|child| child.identifier.is_some()) {
+        return Err(
+            "a built-in Tag identifier may be omitted only when all child identifiers are omitted"
+                .to_owned(),
+        );
+    }
+
+    let identifier = match node.identifier {
+        Some(identifier) => {
+            validate_builtin_namespace(&identifier, &node.namespace)?;
+            identifier
+        }
+        None => infer_builtin_identifier(&node.namespace)?,
+    };
+
+    let children = DashMap::new();
+    for child_node in node.children {
+        let (key, child) = tree_node_from_wire(child_node)?;
+        if children.insert(key, child).is_some() {
+            return Err("duplicate TagTree child node".to_owned());
+        }
+    }
+
+    Ok(((identifier, node.namespace), TagTree { tree: children }))
+}
+
+fn validate_builtin_namespace(
+    identifier: &Identifier,
+    namespace: &Namespace,
+) -> Result<(), String> {
+    if identifier.0.starts_with("builtin_") && !is_known_builtin_namespace(identifier, namespace) {
+        return Err(format!(
+            "unknown built-in Tag namespace: {}:{}",
+            identifier.0, namespace.0
+        ));
+    }
+    Ok(())
+}
+
+fn infer_builtin_identifier(namespace: &Namespace) -> Result<Identifier, String> {
+    let identifier = Identifier(Arc::from("builtin_v0"));
+    if is_known_builtin_namespace(&identifier, namespace) {
+        Ok(identifier)
+    } else {
+        Err(format!(
+            "cannot infer a built-in Tag identifier for namespace `{}`",
+            namespace.0
+        ))
+    }
+}
+
+fn is_known_builtin_namespace(identifier: &Identifier, namespace: &Namespace) -> bool {
+    identifier.0.as_ref() == "builtin_v0"
+        && matches!(
+            namespace.0.as_ref(),
+            "none" | "bool" | "integer" | "float" | "string" | "list" | "map" | "type"
+        )
+}
+
+fn is_none_variant<T: 'static>(content: &T) -> bool {
+    (content as &dyn Any)
+        .downcast_ref::<CustomTypeVariant>()
+        .is_some_and(|value| matches!(value, CustomTypeVariant::BuiltinV0TypeNone))
+}
+
+fn validate_none_header<T: 'static>(custom_type: &CustomType<T>) -> Result<(), &'static str> {
+    if !is_none_variant(&custom_type.content) {
+        return Ok(());
+    }
+
+    if custom_type.kind_tags.len() != 1 || !custom_type.kind_tags.contains(&Tag::builtin_v0_none())
+    {
+        return Err("BuiltinV0TypeNone requires exactly the builtin_v0:none kind tag");
+    }
+    if !custom_type.content_tags.is_empty() {
+        return Err("BuiltinV0TypeNone requires empty content_tags");
+    }
+    if custom_type.kind_identifier.0.as_ref() != "builtin_v0" {
+        return Err("BuiltinV0TypeNone requires kind_identifier `builtin_v0`");
+    }
+    if custom_type.kind_namespace.0.as_ref() != "none" {
+        return Err("BuiltinV0TypeNone requires kind_namespace `none`");
+    }
+
+    Ok(())
+}
+
 struct EmptyObject;
 
 impl<'de> Deserialize<'de> for EmptyObject {
@@ -55,22 +181,6 @@ impl<'de> Deserialize<'de> for EmptyObject {
         }
 
         deserializer.deserialize_map(EmptyObjectVisitor)
-    }
-}
-
-fn deserialize_optional_object<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<T>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum OptionalObject<T> {
-        Empty(EmptyObject),
-        Value(T),
-    }
-
-    match OptionalObject::<T>::deserialize(deserializer)? {
-        OptionalObject::Empty(_) => Ok(None),
-        OptionalObject::Value(value) => Ok(Some(value)),
     }
 }
 
@@ -315,88 +425,6 @@ impl<'de> Deserialize<'de> for TagTree {
     }
 }
 
-fn tree_node_to_wire(key: &(Identifier, Namespace), value: &TagTree) -> TagTreeNodeWire {
-    let children: Vec<_> = value
-        .tree
-        .iter()
-        .map(|entry| tree_node_to_wire(entry.key(), entry.value()))
-        .collect();
-    // A child whose identifier was omitted is an omitted built-in branch.
-    // If every child branch is omitted, omission can propagate to this node.
-    let all_children_are_omitted = children.iter().all(|child| child.identifier.is_none());
-    let can_omit_identifier = key.0.0.starts_with("builtin_")
-        && all_children_are_omitted
-        && is_known_builtin_namespace(&key.0, &key.1);
-
-    TagTreeNodeWire {
-        identifier: (!can_omit_identifier).then(|| key.0.clone()),
-        namespace: key.1.clone(),
-        children,
-    }
-}
-
-fn tree_node_from_wire(
-    node: TagTreeNodeWire,
-) -> Result<((Identifier, Namespace), TagTree), String> {
-    if node.identifier.is_none() && node.children.iter().any(|child| child.identifier.is_some()) {
-        return Err(
-            "a built-in Tag identifier may be omitted only when all child identifiers are omitted"
-                .to_owned(),
-        );
-    }
-
-    let identifier = match node.identifier {
-        Some(identifier) => {
-            validate_builtin_namespace(&identifier, &node.namespace)?;
-            identifier
-        }
-        None => infer_builtin_identifier(&node.namespace)?,
-    };
-
-    let children = DashMap::new();
-    for child_node in node.children {
-        let (key, child) = tree_node_from_wire(child_node)?;
-        if children.insert(key, child).is_some() {
-            return Err("duplicate TagTree child node".to_owned());
-        }
-    }
-
-    Ok(((identifier, node.namespace), TagTree { tree: children }))
-}
-
-fn validate_builtin_namespace(
-    identifier: &Identifier,
-    namespace: &Namespace,
-) -> Result<(), String> {
-    if identifier.0.starts_with("builtin_") && !is_known_builtin_namespace(identifier, namespace) {
-        return Err(format!(
-            "unknown built-in Tag namespace: {}:{}",
-            identifier.0, namespace.0
-        ));
-    }
-    Ok(())
-}
-
-fn infer_builtin_identifier(namespace: &Namespace) -> Result<Identifier, String> {
-    let identifier = Identifier(Arc::from("builtin_v0"));
-    if is_known_builtin_namespace(&identifier, namespace) {
-        Ok(identifier)
-    } else {
-        Err(format!(
-            "cannot infer a built-in Tag identifier for namespace `{}`",
-            namespace.0
-        ))
-    }
-}
-
-fn is_known_builtin_namespace(identifier: &Identifier, namespace: &Namespace) -> bool {
-    identifier.0.as_ref() == "builtin_v0"
-        && matches!(
-            namespace.0.as_ref(),
-            "none" | "bool" | "integer" | "float" | "string" | "list" | "map" | "type"
-        )
-}
-
 /// Generic wrapper pairing a value payload `T` with independent `kind_tags`,
 /// `content_tags`, and a `(kind_identifier, kind_namespace)` descriptor.
 #[derive(Debug, Clone)]
@@ -473,34 +501,6 @@ impl<'de, T: Deserialize<'de> + 'static> Deserialize<'de> for CustomType<T> {
         }
         Ok(custom_type)
     }
-}
-
-fn is_none_variant<T: 'static>(content: &T) -> bool {
-    (content as &dyn Any)
-        .downcast_ref::<CustomTypeVariant>()
-        .is_some_and(|value| matches!(value, CustomTypeVariant::BuiltinV0TypeNone))
-}
-
-fn validate_none_header<T: 'static>(custom_type: &CustomType<T>) -> Result<(), &'static str> {
-    if !is_none_variant(&custom_type.content) {
-        return Ok(());
-    }
-
-    if custom_type.kind_tags.len() != 1 || !custom_type.kind_tags.contains(&Tag::builtin_v0_none())
-    {
-        return Err("BuiltinV0TypeNone requires exactly the builtin_v0:none kind tag");
-    }
-    if !custom_type.content_tags.is_empty() {
-        return Err("BuiltinV0TypeNone requires empty content_tags");
-    }
-    if custom_type.kind_identifier.0.as_ref() != "builtin_v0" {
-        return Err("BuiltinV0TypeNone requires kind_identifier `builtin_v0`");
-    }
-    if custom_type.kind_namespace.0.as_ref() != "none" {
-        return Err("BuiltinV0TypeNone requires kind_namespace `none`");
-    }
-
-    Ok(())
 }
 
 impl CustomType<CustomTypeVariant> {

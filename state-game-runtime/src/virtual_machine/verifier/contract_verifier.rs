@@ -1,22 +1,22 @@
 //! Replacement contract verifier for lowered concrete instructions and metadata.
 //!
 //! # Intent
-//! Verifies slot bounds, linear initialization tracking, built-in and defined
+//! Verifies slot bounds, CFG-based definite initialization, built-in and defined
 //! call signatures, jump targets, and `ReturnDefinedCall` function identity.
 //!
 //! # Exclusions
-//! - Intentionally skips CFG branch-merging and static uninitialized-branch
-//!   detection (`RuntimeTask` traps on `UninitializedSlotTrap` at runtime).
+//! - Definite initialization is checked across every reachable CFG path.
 //! - Intentionally allows functions to terminate by reaching the end of the
 //!   instruction stream without requiring `ReturnDefinedCall`.
-//! - Intentionally ignores `DefinedCall.generic_arguments` because user-defined
-//!   functions do not inspect generic types directly.
+//! - Checks `DefinedCall.generic_arguments` against retained generic arity. The
+//!   runtime body does not inspect these arguments; call-site type inference
+//!   and concrete input/output contracts establish their static validity.
 
 use std::sync::Arc;
 
 use super::super::{
     instruction::{
-        ConcreteInstruction, FunctionIdentifier, FunctionSignature, Instruction, Literal,
+        ConcreteInstruction, FunctionIdentifier, Functions, Instruction, Literal,
         LoweredInstruction, Slot, VerifiedInstruction,
     },
     types::{
@@ -71,9 +71,13 @@ pub(crate) enum VerifyError {
         found: usize,
     },
     GenericArgumentCountMismatch {
+        function_identifier: FunctionIdentifier,
         instruction_pointer: usize,
         expected: usize,
         found: usize,
+    },
+    UnknownBuiltinFunction {
+        instruction_pointer: usize,
     },
     CanNotFoundDefinedFunction {
         instruction_pointer: usize,
@@ -93,6 +97,26 @@ pub(crate) enum VerifyError {
         instruction_pointer: usize,
         expected: FunctionIdentifier,
         found: FunctionIdentifier,
+    },
+    ExpectedTupleType {
+        instruction_pointer: usize,
+        found: ConcreteType,
+    },
+    TupleIndexOutOfBounds {
+        instruction_pointer: usize,
+        index: usize,
+        length: usize,
+    },
+    TupleElementTypeMismatch {
+        instruction_pointer: usize,
+        index: usize,
+        expected: ConcreteType,
+        found: ConcreteType,
+    },
+    MissingReturn {
+        function_identifier: FunctionIdentifier,
+        instruction_pointer: usize,
+        output_count: usize,
     },
 }
 
@@ -165,11 +189,18 @@ impl ContractVerifier {
         instructions: &[LoweredInstruction],
         errors: &mut Vec<VerifyError>,
     ) {
-        let mut initialized = vec![false; metadata.slot_types.len()];
+        if !metadata.output_types.is_empty() && concrete_can_reach_end(instructions) {
+            errors.push(VerifyError::MissingReturn {
+                function_identifier: metadata.function_identifier,
+                instruction_pointer: instructions.len(),
+                output_count: metadata.output_types.len(),
+            });
+        }
+        let mut entry_initialized = vec![false; metadata.slot_types.len()];
 
         // Seed input slots as initialized.
         for i in 0..metadata.input_types.len() {
-            match (metadata.slot_types.get(i), initialized.get_mut(i)) {
+            match (metadata.slot_types.get(i), entry_initialized.get_mut(i)) {
                 (Some(slot_type), Some(bound)) => {
                     *bound = true;
                     if slot_type != &metadata.input_types[i] {
@@ -189,7 +220,14 @@ impl ContractVerifier {
             }
         }
 
+        let initialized_at = definite_initialization_states(metadata, instructions);
+
         for (instruction_pointer, instruction) in instructions.iter().enumerate() {
+            let mut initialized = initialized_at
+                .get(instruction_pointer)
+                .cloned()
+                .flatten()
+                .unwrap_or_else(|| vec![true; metadata.slot_types.len()]);
             let instruction = instruction.as_instruction();
             match instruction {
                 Instruction::Bind {
@@ -219,21 +257,31 @@ impl ContractVerifier {
                     outputs,
                 } => {
                     let mut temporary_interner = self.generic_interner.clone();
-                    let signature = resolve_signature(
+                    let Some(signature) = resolve_signature(
                         BuiltinFunction::Function(*function_name),
                         &mut temporary_interner,
-                    )
-                    .unwrap_or_else(|| FunctionSignature {
-                        generics: vec![],
-                        inputs: vec![],
-                        outputs: vec![TypeExpression::Primitive(PrimitiveType::Unit)],
-                    });
+                    ) else {
+                        errors.push(VerifyError::UnknownBuiltinFunction {
+                            instruction_pointer,
+                        });
+                        continue;
+                    };
                     self.verify_generic_count(
+                        metadata.function_identifier,
                         instruction_pointer,
                         signature.generics.len(),
                         generic_arguments.len(),
                         errors,
                     );
+                    if function_name.is_tuple_function() {
+                        self.verify_tuple_contract(
+                            *function_name,
+                            instruction_pointer,
+                            inputs,
+                            generic_arguments,
+                            errors,
+                        );
+                    }
                     self.verify_inputs(
                         metadata,
                         &initialized,
@@ -242,6 +290,7 @@ impl ContractVerifier {
                         &signature.inputs,
                         &signature.generics,
                         generic_arguments,
+                        function_name.has_tuple_index_input(),
                         &temporary_interner,
                         errors,
                     );
@@ -264,16 +313,17 @@ impl ContractVerifier {
                     outputs,
                 } => {
                     let mut temporary_interner = self.generic_interner.clone();
-                    let signature = resolve_signature(
+                    let Some(signature) = resolve_signature(
                         BuiltinFunction::Special(*function_name),
                         &mut temporary_interner,
-                    )
-                    .unwrap_or_else(|| FunctionSignature {
-                        generics: vec![],
-                        inputs: vec![],
-                        outputs: vec![TypeExpression::Primitive(PrimitiveType::Unit)],
-                    });
+                    ) else {
+                        errors.push(VerifyError::UnknownBuiltinFunction {
+                            instruction_pointer,
+                        });
+                        continue;
+                    };
                     self.verify_generic_count(
+                        metadata.function_identifier,
                         instruction_pointer,
                         signature.generics.len(),
                         generic_arguments.len(),
@@ -287,6 +337,7 @@ impl ContractVerifier {
                         &signature.inputs,
                         &signature.generics,
                         generic_arguments,
+                        false,
                         &temporary_interner,
                         errors,
                     );
@@ -304,7 +355,7 @@ impl ContractVerifier {
                 }
                 Instruction::DefinedCall {
                     function_identifier,
-                    generic_arguments: _,
+                    generic_arguments,
                     inputs,
                     outputs,
                 } => match self.find_function(*function_identifier) {
@@ -313,6 +364,13 @@ impl ContractVerifier {
                         function_identifier: *function_identifier,
                     }),
                     Some((callee, _)) => {
+                        self.verify_generic_count(
+                            metadata.function_identifier,
+                            instruction_pointer,
+                            callee.generic_parameters.len(),
+                            generic_arguments.len(),
+                            errors,
+                        );
                         if inputs.len() != callee.input_types.len() {
                             errors.push(VerifyError::DefinedFunctionArgumentCountMismatch {
                                 instruction_pointer,
@@ -435,6 +493,7 @@ impl ContractVerifier {
 
     fn verify_generic_count(
         &self,
+        function_identifier: FunctionIdentifier,
         instruction_pointer: usize,
         expected: usize,
         found: usize,
@@ -442,9 +501,57 @@ impl ContractVerifier {
     ) {
         if expected != found {
             errors.push(VerifyError::GenericArgumentCountMismatch {
+                function_identifier,
                 instruction_pointer,
                 expected,
                 found,
+            });
+        }
+    }
+
+    fn verify_tuple_contract(
+        &self,
+        function_name: Functions,
+        instruction_pointer: usize,
+        inputs: &[Slot],
+        generic_arguments: &[ConcreteType],
+        errors: &mut Vec<VerifyError>,
+    ) {
+        let Some(first_generic) = generic_arguments.first() else {
+            return;
+        };
+        let ConcreteType::Tuple(elements) = first_generic else {
+            errors.push(VerifyError::ExpectedTupleType {
+                instruction_pointer,
+                found: first_generic.clone(),
+            });
+            return;
+        };
+        if !function_name.has_tuple_index_input() {
+            return;
+        }
+        let Some(&index_slot) = inputs.get(1) else {
+            return;
+        };
+        let index = index_slot as usize;
+        let Some(expected_identifier) = elements.get(index) else {
+            errors.push(VerifyError::TupleIndexOutOfBounds {
+                instruction_pointer,
+                index,
+                length: elements.len(),
+            });
+            return;
+        };
+        if function_name.uses_tuple_element_generic()
+            && let Some(expected_element) = self.concrete_interner.get(*expected_identifier)
+            && let Some(found_element) = generic_arguments.get(1)
+            && expected_element != found_element
+        {
+            errors.push(VerifyError::TupleElementTypeMismatch {
+                instruction_pointer,
+                index,
+                expected: expected_element.clone(),
+                found: found_element.clone(),
             });
         }
     }
@@ -458,6 +565,7 @@ impl ContractVerifier {
         expected: &[TypeExpression],
         generics: &[crate::virtual_machine::types::GenericParameter],
         arguments: &[ConcreteType],
+        has_tuple_index_input: bool,
         generic_interner: &GenericTypeInterner,
         errors: &mut Vec<VerifyError>,
     ) {
@@ -469,7 +577,10 @@ impl ContractVerifier {
             });
             return;
         }
-        for (slot, expected_type) in inputs.iter().zip(expected) {
+        for (position, (slot, expected_type)) in inputs.iter().zip(expected).enumerate() {
+            if has_tuple_index_input && position == 1 {
+                continue;
+            }
             let Some(found) = metadata.slot_types.get(*slot as usize) else {
                 self.bad_slot(metadata, instruction_pointer, *slot, errors);
                 continue;
@@ -727,8 +838,192 @@ impl ContractVerifier {
                     generic_interner,
                 )
             }
+            TypeExpression::Map {
+                key: key_generic_type_identifier,
+                value: value_generic_type_identifier,
+            } => {
+                let ConcreteType::Map {
+                    key: key_non_generic_type_identifier,
+                    value: value_non_generic_type_identifier,
+                } = found
+                else {
+                    return false;
+                };
+                let Some(key_concrete_type) =
+                    self.concrete_interner.get(*key_non_generic_type_identifier)
+                else {
+                    return false;
+                };
+                let Some(value_concrete_type) = self
+                    .concrete_interner
+                    .get(*value_non_generic_type_identifier)
+                else {
+                    return false;
+                };
+                let Some(key_type_expression) = generic_interner.get(*key_generic_type_identifier)
+                else {
+                    return false;
+                };
+                let Some(value_type_expression) =
+                    generic_interner.get(*value_generic_type_identifier)
+                else {
+                    return false;
+                };
+                self.type_compatible(
+                    key_concrete_type,
+                    key_type_expression,
+                    generics,
+                    arguments,
+                    generic_interner,
+                ) && self.type_compatible(
+                    value_concrete_type,
+                    value_type_expression,
+                    generics,
+                    arguments,
+                    generic_interner,
+                )
+            }
+            TypeExpression::Tuple(generic_elements) => {
+                let ConcreteType::Tuple(concrete_elements) = found else {
+                    return false;
+                };
+                if generic_elements.len() != concrete_elements.len() {
+                    return false;
+                }
+                for (generic_identifier, non_generic_identifier) in
+                    generic_elements.iter().zip(concrete_elements.iter())
+                {
+                    let Some(element_concrete_type) =
+                        self.concrete_interner.get(*non_generic_identifier)
+                    else {
+                        return false;
+                    };
+                    let Some(element_type_expression) = generic_interner.get(*generic_identifier)
+                    else {
+                        return false;
+                    };
+                    if !self.type_compatible(
+                        element_concrete_type,
+                        element_type_expression,
+                        generics,
+                        arguments,
+                        generic_interner,
+                    ) {
+                        return false;
+                    }
+                }
+                true
+            }
         }
     }
+}
+
+/// Computes definitely initialized slots at each reachable instruction. Join
+/// points use intersection, so a slot is initialized only when every incoming
+/// path initialized it.
+fn definite_initialization_states(
+    metadata: &ConcreteFunctionMetadata,
+    instructions: &[LoweredInstruction],
+) -> Vec<Option<Vec<bool>>> {
+    let mut states = vec![None; instructions.len()];
+    if instructions.is_empty() {
+        return states;
+    }
+    let mut entry = vec![false; metadata.slot_types.len()];
+    for bound in entry.iter_mut().take(metadata.input_types.len()) {
+        *bound = true;
+    }
+    states[0] = Some(entry);
+    let mut pending = std::collections::VecDeque::from([0usize]);
+    while let Some(ip) = pending.pop_front() {
+        let Some(mut outgoing) = states[ip].clone() else {
+            continue;
+        };
+        let instruction = instructions[ip].as_instruction();
+        match instruction {
+            Instruction::Bind { slot, .. } => mark_initialized(&mut outgoing, *slot),
+            Instruction::Call { outputs, .. } | Instruction::SpecialCall { outputs, .. } => {
+                for slot in outputs {
+                    mark_initialized(&mut outgoing, *slot);
+                }
+            }
+            Instruction::DefinedCall { outputs, .. } => {
+                for slot in outputs {
+                    mark_initialized(&mut outgoing, *slot);
+                }
+            }
+            _ => {}
+        }
+        let successors: Vec<usize> = match instruction {
+            Instruction::ReturnDefinedCall { .. } => vec![],
+            Instruction::Jump { target_position } => vec![*target_position],
+            Instruction::ConditionalJump {
+                true_target_position,
+                false_target_position,
+                ..
+            } => vec![*true_target_position, *false_target_position],
+            _ => vec![ip + 1],
+        };
+        for next in successors
+            .into_iter()
+            .filter(|next| *next < instructions.len())
+        {
+            let changed = match &mut states[next] {
+                None => {
+                    states[next] = Some(outgoing.clone());
+                    true
+                }
+                Some(existing) => {
+                    let mut changed = false;
+                    for (current, incoming) in existing.iter_mut().zip(&outgoing) {
+                        let joined = *current && *incoming;
+                        if joined != *current {
+                            *current = joined;
+                            changed = true;
+                        }
+                    }
+                    changed
+                }
+            };
+            if changed {
+                pending.push_back(next);
+            }
+        }
+    }
+    states
+}
+
+fn mark_initialized(state: &mut [bool], slot: Slot) {
+    if let Some(initialized) = state.get_mut(slot as usize) {
+        *initialized = true;
+    }
+}
+
+fn concrete_can_reach_end(instructions: &[LoweredInstruction]) -> bool {
+    let mut pending = vec![0usize];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(ip) = pending.pop() {
+        if ip >= instructions.len() {
+            return true;
+        }
+        if !seen.insert(ip) {
+            continue;
+        }
+        match instructions[ip].as_instruction() {
+            Instruction::ReturnDefinedCall { .. } => {}
+            Instruction::Jump { target_position } => pending.push(*target_position),
+            Instruction::ConditionalJump {
+                true_target_position,
+                false_target_position,
+                ..
+            } => {
+                pending.push(*true_target_position);
+                pending.push(*false_target_position);
+            }
+            _ => pending.push(ip + 1),
+        }
+    }
+    false
 }
 
 fn literal_matches_type(literal: &Literal, primitive_type: &PrimitiveType) -> bool {

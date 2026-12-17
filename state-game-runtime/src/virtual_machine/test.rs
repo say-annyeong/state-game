@@ -8,14 +8,14 @@ use super::{
     event::{RuntimeTaskYield, TrapReason},
     instruction::{ExpressionInstruction, Functions, Instruction, Literal, SpecialFunctions},
     scheduler::{Scheduler, SchedulerOption},
-    types::{GenericTypeInterner, PrimitiveType, RuntimeValue, TypeExpression},
+    types::{GenericTypeInterner, MapKey, PrimitiveType, RuntimeValue, TypeExpression},
     verifier::{
         type_analysis::analyze, virtual_machine_instruction_metadata::ExpressionFunctionMetadata,
     },
 };
 
 // -------------------------------------------------------------------------
-// 헬퍼
+// Helpers
 // -------------------------------------------------------------------------
 
 fn integer_expression() -> TypeExpression {
@@ -63,11 +63,22 @@ fn result_expression(
     }
 }
 
-/// 단일 함수를 `analyze`로 검증·lowering 후 스케줄러에서 실행한다.
-/// trap 없이 완료되면 슬롯 배열을 반환한다.
+fn tuple_expression(
+    elements: Vec<TypeExpression>,
+    interner: &mut GenericTypeInterner,
+) -> TypeExpression {
+    let element_identifiers = elements
+        .into_iter()
+        .map(|element| interner.intern(element))
+        .collect();
+    TypeExpression::Tuple(element_identifiers)
+}
+
+/// Verifies and lowers a single function with `analyze`, then runs it in the scheduler.
+/// Returns the slot array if execution completes without trapping.
 ///
-/// `slot_types`는 추론 힌트가 필요한 슬롯만 기재하고 나머지는 비워도 된다.
-/// 명령어에서 타입을 충분히 추론할 수 있으면 `vec![]`로 넘겨도 된다.
+/// `slot_types` needs to list only slots that require inference hints; the rest can be omitted.
+/// Pass `vec![]` when the instructions provide enough information to infer all types.
 fn run_single(
     slot_types: Vec<TypeExpression>,
     input_types: Vec<TypeExpression>,
@@ -98,7 +109,12 @@ fn run_single(
         .into_iter()
         .map(|namespace_name| Namespace(Arc::from(namespace_name)))
         .collect();
-    let mut scheduler = Scheduler::new(functions, Arc::new(DashMap::new()), namespaces);
+    let mut scheduler = Scheduler::new(
+        functions,
+        Arc::new(DashMap::new()),
+        namespaces,
+        analyzed.concrete_interner.clone(),
+    );
     let task_identifier = scheduler.spawn(1, inputs).unwrap();
     let traps = scheduler.tick(SchedulerOption::default());
     assert!(traps.is_empty(), "unexpected traps: {traps:?}");
@@ -106,11 +122,11 @@ fn run_single(
 }
 
 // =========================================================================
-// Functions 테스트
+// Built-in function tests
 // =========================================================================
 
 // -------------------------------------------------------------------------
-// 정수 산술: AddInteger, SubInteger, MulInteger, DivInteger,
+// Integer arithmetic: AddInteger, SubInteger, MulInteger, DivInteger,
 //            RemInteger, RemEuclidInteger, PowInteger
 // -------------------------------------------------------------------------
 #[test]
@@ -182,16 +198,16 @@ fn test_functions_integer_arithmetic() {
         GenericTypeInterner::new(),
         vec![],
     );
-    assert_eq!(*slots[2].integer(), 13);
-    assert_eq!(*slots[3].integer(), 7);
-    assert_eq!(*slots[4].integer(), 30);
-    assert_eq!(*slots[5].integer(), 3);
-    assert_eq!(*slots[6].integer(), 1);
-    assert_eq!(*slots[7].integer(), 1);
-    assert_eq!(*slots[8].integer(), 1000);
+    assert_eq!(*slots[2].integer().unwrap(), 13);
+    assert_eq!(*slots[3].integer().unwrap(), 7);
+    assert_eq!(*slots[4].integer().unwrap(), 30);
+    assert_eq!(*slots[5].integer().unwrap(), 3);
+    assert_eq!(*slots[6].integer().unwrap(), 1);
+    assert_eq!(*slots[7].integer().unwrap(), 1);
+    assert_eq!(*slots[8].integer().unwrap(), 1000);
 }
 
-/// RemEuclid는 음수 피제수에서도 항상 비음수 나머지를 반환한다.
+/// RemEuclid always returns a non-negative remainder, even for a negative dividend.
 #[test]
 fn test_functions_rem_euclid_negative() {
     // slot 0: -7, slot 1: 3
@@ -229,12 +245,12 @@ fn test_functions_rem_euclid_negative() {
         GenericTypeInterner::new(),
         vec![],
     );
-    assert_eq!(*slots[2].integer(), -1);
-    assert_eq!(*slots[3].integer(), 2);
+    assert_eq!(*slots[2].integer().unwrap(), -1);
+    assert_eq!(*slots[3].integer().unwrap(), 2);
 }
 
 // -------------------------------------------------------------------------
-// 실수 산술: AddFloat, SubFloat, MulFloat, DivFloat, PowFloat
+// Floating-point arithmetic: AddFloat, SubFloat, MulFloat, DivFloat, PowFloat
 // -------------------------------------------------------------------------
 #[test]
 fn test_functions_float_arithmetic() {
@@ -291,15 +307,15 @@ fn test_functions_float_arithmetic() {
         GenericTypeInterner::new(),
         vec![],
     );
-    assert_eq!(*slots[2].float(), 8.0);
-    assert_eq!(*slots[3].float(), 4.0);
-    assert_eq!(*slots[4].float(), 12.0);
-    assert_eq!(*slots[5].float(), 3.0);
-    assert_eq!(*slots[6].float(), 36.0);
+    assert_eq!(*slots[2].float().unwrap(), 8.0);
+    assert_eq!(*slots[3].float().unwrap(), 4.0);
+    assert_eq!(*slots[4].float().unwrap(), 12.0);
+    assert_eq!(*slots[5].float().unwrap(), 3.0);
+    assert_eq!(*slots[6].float().unwrap(), 36.0);
 }
 
 // -------------------------------------------------------------------------
-// 정수 비교: EqualInteger, NotEqualInteger, GreaterThanInteger, LessThanInteger
+// Integer comparisons: EqualInteger, NotEqualInteger, GreaterThanInteger, LessThanInteger
 // -------------------------------------------------------------------------
 #[test]
 fn test_functions_integer_comparison() {
@@ -375,17 +391,17 @@ fn test_functions_integer_comparison() {
         GenericTypeInterner::new(),
         vec![],
     );
-    assert!(*slots[3].boolean());
-    assert!(!*slots[4].boolean());
-    assert!(*slots[5].boolean());
-    assert!(*slots[6].boolean());
-    assert!(!*slots[7].boolean());
-    assert!(*slots[8].boolean());
-    assert!(!*slots[9].boolean());
+    assert!(*slots[3].boolean().unwrap());
+    assert!(!*slots[4].boolean().unwrap());
+    assert!(*slots[5].boolean().unwrap());
+    assert!(*slots[6].boolean().unwrap());
+    assert!(!*slots[7].boolean().unwrap());
+    assert!(*slots[8].boolean().unwrap());
+    assert!(!*slots[9].boolean().unwrap());
 }
 
 // -------------------------------------------------------------------------
-// 실수 비교: GreaterThanFloat, LessThanFloat
+// Floating-point comparisons: GreaterThanFloat, LessThanFloat
 // -------------------------------------------------------------------------
 #[test]
 fn test_functions_float_comparison() {
@@ -430,13 +446,13 @@ fn test_functions_float_comparison() {
         GenericTypeInterner::new(),
         vec![],
     );
-    assert!(*slots[2].boolean());
-    assert!(!*slots[3].boolean());
-    assert!(*slots[4].boolean());
+    assert!(*slots[2].boolean().unwrap());
+    assert!(!*slots[3].boolean().unwrap());
+    assert!(*slots[4].boolean().unwrap());
 }
 
 // -------------------------------------------------------------------------
-// 논리 연산: Not, And, Or, Xor
+// Boolean operations: Not, And, Or, Xor
 // -------------------------------------------------------------------------
 #[test]
 fn test_functions_boolean_logic() {
@@ -513,18 +529,18 @@ fn test_functions_boolean_logic() {
         GenericTypeInterner::new(),
         vec![],
     );
-    assert!(!*slots[2].boolean());
-    assert!(*slots[3].boolean());
-    assert!(!*slots[4].boolean());
-    assert!(*slots[5].boolean());
-    assert!(*slots[6].boolean());
-    assert!(!*slots[7].boolean());
-    assert!(*slots[8].boolean());
-    assert!(!*slots[9].boolean());
+    assert!(!*slots[2].boolean().unwrap());
+    assert!(*slots[3].boolean().unwrap());
+    assert!(!*slots[4].boolean().unwrap());
+    assert!(*slots[5].boolean().unwrap());
+    assert!(*slots[6].boolean().unwrap());
+    assert!(!*slots[7].boolean().unwrap());
+    assert!(*slots[8].boolean().unwrap());
+    assert!(!*slots[9].boolean().unwrap());
 }
 
 // -------------------------------------------------------------------------
-// 문자열: EqualString, StringLength, StringGetCharacter, StringCombine
+// String operations: EqualString, StringLength, StringGetCharacter, StringCombine
 // -------------------------------------------------------------------------
 #[test]
 fn test_functions_string_operations() {
@@ -594,15 +610,15 @@ fn test_functions_string_operations() {
         GenericTypeInterner::new(),
         vec![],
     );
-    assert!(*slots[3].boolean());
-    assert!(!*slots[4].boolean());
-    assert_eq!(*slots[5].integer(), 5);
-    assert_eq!(*slots[6].character(), 'e');
-    assert_eq!(slots[7].string().as_ref(), "helloworld");
+    assert!(*slots[3].boolean().unwrap());
+    assert!(!*slots[4].boolean().unwrap());
+    assert_eq!(*slots[5].integer().unwrap(), 5);
+    assert_eq!(*slots[6].character().unwrap(), 'e');
+    assert_eq!(slots[7].string().unwrap().as_ref(), "helloworld");
 }
 
 // -------------------------------------------------------------------------
-// 문자열 파싱: StringToInteger, StringToFloat, StringToBoolean
+// String parsing: StringToInteger, StringToFloat, StringToBoolean
 // -------------------------------------------------------------------------
 #[test]
 fn test_functions_string_parsing() {
@@ -677,20 +693,20 @@ fn test_functions_string_parsing() {
         interner,
         vec![],
     );
-    assert!(matches!(&*slots[4], RuntimeValue::Option(Some(v)) if *v.integer() == 42));
+    assert!(matches!(&*slots[4], RuntimeValue::Option(Some(v)) if *v.integer().unwrap() == 42));
     assert!(matches!(&*slots[5], RuntimeValue::Option(None)));
-    assert!(matches!(&*slots[6], RuntimeValue::Option(Some(v)) if *v.float() == 1.5));
-    assert!(matches!(&*slots[7], RuntimeValue::Option(Some(v)) if *v.boolean()));
+    assert!(matches!(&*slots[6], RuntimeValue::Option(Some(v)) if *v.float().unwrap() == 1.5));
+    assert!(matches!(&*slots[7], RuntimeValue::Option(Some(v)) if *v.boolean().unwrap()));
 }
 
 // -------------------------------------------------------------------------
-// 벡터: VectorNew, VectorPush, VectorGet, VectorPop
+// Vectors: VectorNew, VectorPush, VectorGet, VectorPop
 // -------------------------------------------------------------------------
 #[test]
 fn test_functions_vector_operations() {
     // VectorNew<Integer> → push 10 → push 20 → push 30
     // VectorGet index 1 → 20
-    // VectorPop → 길이 2인 벡터
+    // VectorPop -> a vector with length 2
     // VectorGet index 0 on popped vec → 10
     let mut interner = GenericTypeInterner::new();
     let integer_vector = vector_expression(integer_expression(), &mut interner);
@@ -781,14 +797,14 @@ fn test_functions_vector_operations() {
         interner,
         vec![],
     );
-    assert_eq!(*slots[5].integer(), 20);
-    assert_eq!(slots[6].vector().len(), 2);
-    assert_eq!(*slots[7].integer(), 10);
-    assert_eq!(*slots[8].integer(), 30);
+    assert_eq!(*slots[5].integer().unwrap(), 20);
+    assert_eq!(slots[6].vector().unwrap().len(), 2);
+    assert_eq!(*slots[7].integer().unwrap(), 10);
+    assert_eq!(*slots[8].integer().unwrap(), 30);
 }
 
 // -------------------------------------------------------------------------
-// Option 조작: IsSome, IsNone, UnwrapSome
+// Option operations: IsSome, IsNone, UnwrapSome
 // -------------------------------------------------------------------------
 #[test]
 fn test_functions_option_operations() {
@@ -871,18 +887,18 @@ fn test_functions_option_operations() {
         interner,
         vec![],
     );
-    assert!(*slots[4].boolean());
-    assert!(!*slots[5].boolean());
-    assert!(!*slots[6].boolean());
-    assert!(*slots[7].boolean());
-    assert_eq!(*slots[8].integer(), 123);
+    assert!(*slots[4].boolean().unwrap());
+    assert!(!*slots[5].boolean().unwrap());
+    assert!(!*slots[6].boolean().unwrap());
+    assert!(*slots[7].boolean().unwrap());
+    assert_eq!(*slots[8].integer().unwrap(), 123);
 }
 
 // -------------------------------------------------------------------------
-// Result 조작: IsOk, IsErr, UnwrapOk, UnwrapErr
+// Result operations: IsOk, IsErr, UnwrapOk, UnwrapErr
 //
-// WriteGlobalMemory는 Result 값 생성 수단으로만 사용한다.
-// 이 테스트의 주제는 IsOk/IsErr/UnwrapOk/UnwrapErr이다.
+// WriteGlobalMemory is used only to create Result values.
+// This test focuses on IsOk, IsErr, UnwrapOk, and UnwrapErr.
 // -------------------------------------------------------------------------
 #[test]
 fn test_functions_result_operations() {
@@ -893,7 +909,7 @@ fn test_functions_result_operations() {
     // slot 0: namespace "allowed", slot 1: namespace "forbidden", slot 2: key, slot 3: value
     // slot 4: ok_result  (WriteGlobalMemory allowed)
     // slot 5: error_result (WriteGlobalMemory forbidden → permission denied)
-    // slot 6..9: IsOk/IsErr 결과
+    // slots 6..9: IsOk/IsErr results
     // slot 10: UnwrapOk(ok)=Unit, slot 11: UnwrapErr(error)="permission denied"
     let slots = run_single(
         vec![
@@ -986,29 +1002,29 @@ fn test_functions_result_operations() {
         interner,
         vec!["allowed"],
     );
-    assert!(*slots[6].boolean(), "IsOk(ok) should be true");
-    assert!(!*slots[7].boolean(), "IsErr(ok) should be false");
-    assert!(!*slots[8].boolean(), "IsOk(error) should be false");
-    assert!(*slots[9].boolean(), "IsErr(error) should be true");
+    assert!(*slots[6].boolean().unwrap(), "IsOk(ok) should be true");
+    assert!(!*slots[7].boolean().unwrap(), "IsErr(ok) should be false");
+    assert!(!*slots[8].boolean().unwrap(), "IsOk(error) should be false");
+    assert!(*slots[9].boolean().unwrap(), "IsErr(error) should be true");
     assert!(matches!(&*slots[10], RuntimeValue::Unit));
-    assert_eq!(slots[11].string().as_ref(), "permission denied");
+    assert_eq!(slots[11].string().unwrap().as_ref(), "permission denied");
 }
 
 // -------------------------------------------------------------------------
-// 제어 흐름: Jump, ConditionalJump
+// Control flow: Jump, ConditionalJump
 // -------------------------------------------------------------------------
 #[test]
 fn test_functions_control_flow() {
-    // 프로그램 (인덱스 0~8):
-    //   0: Jump(2)             → 명령 1 건너뜀
-    //   1: Bind slot1=999      ← 실행 안 됨
+    // Program (instruction indices 0..8):
+    //   0: Jump(2)             -> skips instruction 1
+    //   1: Bind slot1=999      <- not executed
     //   2: Bind slot1=1
     //   3: Bind slot0=false
     //   4: ConditionalJump(slot0, true=5, false=7)
-    //   5: Bind slot2=10       ← false이므로 건너뜀
-    //   6: Jump(8)             ← 건너뜀
-    //   7: Bind slot2=20       ← 실행됨
-    //   8: Bind slot1=1        ← Jump(8) 착지점 (더미)
+    //   5: Bind slot2=10       <- skipped because the condition is false
+    //   6: Jump(8)             <- skipped
+    //   7: Bind slot2=20       <- executed
+    //   8: Bind slot1=1        <- Jump(8) target (placeholder)
     let slots = run_single(
         vec![],
         vec![],
@@ -1056,9 +1072,13 @@ fn test_functions_control_flow() {
         GenericTypeInterner::new(),
         vec![],
     );
-    assert_eq!(*slots[1].integer(), 1, "Jump should skip the 999 bind");
     assert_eq!(
-        *slots[2].integer(),
+        *slots[1].integer().unwrap(),
+        1,
+        "Jump should skip the 999 bind"
+    );
+    assert_eq!(
+        *slots[2].integer().unwrap(),
         20,
         "ConditionalJump false branch should execute"
     );
@@ -1069,7 +1089,7 @@ fn test_functions_control_flow() {
 // -------------------------------------------------------------------------
 #[test]
 fn test_functions_defined_call_and_return() {
-    // 부모: slot0=10, slot1=3 → DefinedCall(callee) → slot2 = 13
+    // Parent: slot0=10, slot1=3 -> DefinedCall(callee) -> slot2 = 13
     // callee: input[0]+input[1] → ReturnDefinedCall
     let parent_metadata = ExpressionFunctionMetadata {
         function_identifier: 1,
@@ -1128,21 +1148,26 @@ fn test_functions_defined_call_and_return() {
 
     let functions: Vec<_> = analyzed.functions.iter().cloned().collect();
     let namespaces: Arc<[Namespace]> = Arc::from(vec![]);
-    let mut scheduler = Scheduler::new(functions, Arc::new(DashMap::new()), namespaces);
+    let mut scheduler = Scheduler::new(
+        functions,
+        Arc::new(DashMap::new()),
+        namespaces,
+        analyzed.concrete_interner.clone(),
+    );
     let parent_identifier = scheduler.spawn(1, vec![]).unwrap();
     let traps = scheduler.tick(SchedulerOption::default());
     assert!(traps.is_empty(), "unexpected traps: {traps:?}");
 
     let slots = scheduler.read_slots(parent_identifier).unwrap();
-    assert_eq!(*slots[2].integer(), 13);
+    assert_eq!(*slots[2].integer().unwrap(), 13);
 }
 
 // -------------------------------------------------------------------------
-// Bind — 모든 PrimitiveType 리터럴
+// Bind: literals for every PrimitiveType
 // -------------------------------------------------------------------------
 #[test]
 fn test_functions_bind_all_primitive_literals() {
-    // Unit, Integer, Float, String, Character, Boolean 각각 Bind 후 값 확인
+    // Bind each of Unit, Integer, Float, String, Character, and Boolean, then check the values.
     let slots = run_single(
         vec![],
         vec![],
@@ -1184,15 +1209,15 @@ fn test_functions_bind_all_primitive_literals() {
         vec![],
     );
     assert!(matches!(&*slots[0], RuntimeValue::Unit));
-    assert_eq!(*slots[1].integer(), -99);
-    assert_eq!(*slots[2].float(), std::f64::consts::E);
-    assert_eq!(slots[3].string().as_ref(), "hi");
-    assert_eq!(*slots[4].character(), 'Z');
-    assert!(*slots[5].boolean());
+    assert_eq!(*slots[1].integer().unwrap(), -99);
+    assert_eq!(*slots[2].float().unwrap(), std::f64::consts::E);
+    assert_eq!(slots[3].string().unwrap().as_ref(), "hi");
+    assert_eq!(*slots[4].character().unwrap(), 'Z');
+    assert!(*slots[5].boolean().unwrap());
 }
 
 // =========================================================================
-// SpecialFunctions 테스트
+// SpecialFunctions tests
 // =========================================================================
 
 // -------------------------------------------------------------------------
@@ -1288,10 +1313,12 @@ fn test_special_global_memory_read_write() {
     assert!(
         matches!(&*slots[3], RuntimeValue::Result(Ok(v))  if matches!(&**v, RuntimeValue::Unit))
     );
-    assert!(matches!(&*slots[4], RuntimeValue::Result(Ok(v))  if *v.integer() == 42));
-    assert!(matches!(&*slots[6], RuntimeValue::Result(Err(v)) if v.string().as_ref() == "absent"));
+    assert!(matches!(&*slots[4], RuntimeValue::Result(Ok(v))  if *v.integer().unwrap() == 42));
     assert!(
-        matches!(&*slots[9], RuntimeValue::Result(Err(v)) if v.string().as_ref() == "permission denied")
+        matches!(&*slots[6], RuntimeValue::Result(Err(v)) if v.string().unwrap().as_ref() == "absent")
+    );
+    assert!(
+        matches!(&*slots[9], RuntimeValue::Result(Err(v)) if v.string().unwrap().as_ref() == "permission denied")
     );
 }
 
@@ -1300,9 +1327,9 @@ fn test_special_global_memory_read_write() {
 // -------------------------------------------------------------------------
 #[test]
 fn test_special_get_instruction_position() {
-    // 명령 0: Bind slot0=0 (instruction pointer=0)
-    // 명령 1: GetInstructionPosition → slot1 (instruction pointer=1)
-    // 명령 2: GetInstructionPosition → slot2 (instruction pointer=2)
+    // Instruction 0: Bind slot0=0 (instruction pointer=0)
+    // Instruction 1: GetInstructionPosition -> slot1 (instruction pointer=1)
+    // Instruction 2: GetInstructionPosition -> slot2 (instruction pointer=2)
     let slots = run_single(
         vec![],
         vec![],
@@ -1330,8 +1357,8 @@ fn test_special_get_instruction_position() {
         GenericTypeInterner::new(),
         vec![],
     );
-    assert_eq!(*slots[1].integer(), 1);
-    assert_eq!(*slots[2].integer(), 2);
+    assert_eq!(*slots[1].integer().unwrap(), 1);
+    assert_eq!(*slots[2].integer().unwrap(), 2);
 }
 
 // -------------------------------------------------------------------------
@@ -1339,7 +1366,7 @@ fn test_special_get_instruction_position() {
 // -------------------------------------------------------------------------
 #[test]
 fn test_special_get_modification_namespace_list() {
-    // 허용 namespace 2개 → GetModificationNamespaceList → Vector<String>
+    // Two allowed namespaces -> GetModificationNamespaceList -> Vector<String>
     let mut interner = GenericTypeInterner::new();
     let string_vector = vector_expression(string_expression(), &mut interner);
 
@@ -1368,16 +1395,21 @@ fn test_special_get_modification_namespace_list() {
         Namespace(Arc::from("alpha")),
         Namespace(Arc::from("beta")),
     ]);
-    let mut scheduler = Scheduler::new(functions, Arc::new(DashMap::new()), namespaces);
+    let mut scheduler = Scheduler::new(
+        functions,
+        Arc::new(DashMap::new()),
+        namespaces,
+        analyzed.concrete_interner.clone(),
+    );
     let task_identifier = scheduler.spawn(1, vec![]).unwrap();
     assert!(scheduler.tick(SchedulerOption::default()).is_empty());
 
     let slots = scheduler.read_slots(task_identifier).unwrap();
-    let namespace_vector = slots[0].vector();
+    let namespace_vector = slots[0].vector().unwrap();
     assert_eq!(namespace_vector.len(), 2);
     let names: Vec<_> = namespace_vector
         .iter()
-        .map(|value| value.string().to_string())
+        .map(|value| value.string().unwrap().to_string())
         .collect();
     assert!(names.contains(&"alpha".to_string()));
     assert!(names.contains(&"beta".to_string()));
@@ -1388,11 +1420,11 @@ fn test_special_get_modification_namespace_list() {
 // -------------------------------------------------------------------------
 #[test]
 fn test_special_input_output_slots() {
-    // 함수가 input으로 integer(7), string("hi")를 받는다.
+    // The function receives integer(7) and string("hi") as inputs.
     // input_types = [integer_expression(), string_expression()] → slot0=7, slot1="hi"
     // slot2: index 0, slot3: index 1
     // slot4: GetInputSlot(2→index0)=7, slot5: GetInputSlot(3→index1)="hi"
-    // slot6, slot7: WriteOutputSlot 결과
+    // slots 6 and 7: WriteOutputSlot results
     let mut interner = GenericTypeInterner::new();
     let unit_or_string_result =
         result_expression(unit_expression(), string_expression(), &mut interner);
@@ -1462,25 +1494,30 @@ fn test_special_input_output_slots() {
         Arc::new(RuntimeValue::Integer(7)),
         Arc::new(RuntimeValue::String(Arc::from("hi"))),
     ];
-    let mut scheduler = Scheduler::new(functions, Arc::new(DashMap::new()), namespaces);
+    let mut scheduler = Scheduler::new(
+        functions,
+        Arc::new(DashMap::new()),
+        namespaces,
+        analyzed.concrete_interner.clone(),
+    );
     let task_identifier = scheduler.spawn(1, inputs).unwrap();
     assert!(scheduler.tick(SchedulerOption::default()).is_empty());
 
     let slots = scheduler.read_slots(task_identifier).unwrap();
-    assert_eq!(*slots[4].integer(), 7);
-    assert_eq!(slots[5].string().as_ref(), "hi");
+    assert_eq!(*slots[4].integer().unwrap(), 7);
+    assert_eq!(slots[5].string().unwrap().as_ref(), "hi");
 
     let output_slots = scheduler.read_output_slots(task_identifier).unwrap();
     assert_eq!(output_slots.len(), 2);
-    assert_eq!(*output_slots[0].integer(), 7);
-    assert_eq!(output_slots[1].string().as_ref(), "hi");
+    assert_eq!(*output_slots[0].integer().unwrap(), 7);
+    assert_eq!(output_slots[1].string().unwrap().as_ref(), "hi");
 }
 
 // =========================================================================
-// 런타임 오류 / 트랩 케이스
+// Runtime errors and traps
 // =========================================================================
 
-/// DivInteger 0으로 나누기 → DivisionByZero 트랩
+/// Dividing by zero with DivInteger raises a DivisionByZero trap.
 #[test]
 fn test_trap_division_by_zero() {
     let metadata = ExpressionFunctionMetadata {
@@ -1516,14 +1553,19 @@ fn test_trap_division_by_zero() {
     });
     let functions: Vec<_> = analyzed.functions.iter().cloned().collect();
     let namespaces: Arc<[Namespace]> = Arc::from(vec![]);
-    let mut scheduler = Scheduler::new(functions, Arc::new(DashMap::new()), namespaces);
+    let mut scheduler = Scheduler::new(
+        functions,
+        Arc::new(DashMap::new()),
+        namespaces,
+        analyzed.concrete_interner.clone(),
+    );
     scheduler.spawn(1, vec![]).unwrap();
     let traps = scheduler.tick(SchedulerOption::default());
     assert_eq!(traps.len(), 1);
     assert!(matches!(traps[0].1.reason, TrapReason::DivisionByZero));
 }
 
-/// VectorGet 범위 초과 → IndexOutOfBounds 트랩
+/// An out-of-range VectorGet raises an IndexOutOfBounds trap.
 #[test]
 fn test_trap_vector_index_out_of_bounds() {
     let mut interner = GenericTypeInterner::new();
@@ -1563,7 +1605,12 @@ fn test_trap_vector_index_out_of_bounds() {
     });
     let functions: Vec<_> = analyzed.functions.iter().cloned().collect();
     let namespaces: Arc<[Namespace]> = Arc::from(vec![]);
-    let mut scheduler = Scheduler::new(functions, Arc::new(DashMap::new()), namespaces);
+    let mut scheduler = Scheduler::new(
+        functions,
+        Arc::new(DashMap::new()),
+        namespaces,
+        analyzed.concrete_interner.clone(),
+    );
     scheduler.spawn(1, vec![]).unwrap();
     let traps = scheduler.tick(SchedulerOption::default());
     assert_eq!(traps.len(), 1);
@@ -1573,7 +1620,7 @@ fn test_trap_vector_index_out_of_bounds() {
     ));
 }
 
-/// StringGetCharacter 범위 초과 → StringIndexOutOfBounds 트랩
+/// An out-of-range StringGetCharacter raises a StringIndexOutOfBounds trap.
 #[test]
 fn test_trap_string_index_out_of_bounds() {
     let metadata = ExpressionFunctionMetadata {
@@ -1609,7 +1656,12 @@ fn test_trap_string_index_out_of_bounds() {
     });
     let functions: Vec<_> = analyzed.functions.iter().cloned().collect();
     let namespaces: Arc<[Namespace]> = Arc::from(vec![]);
-    let mut scheduler = Scheduler::new(functions, Arc::new(DashMap::new()), namespaces);
+    let mut scheduler = Scheduler::new(
+        functions,
+        Arc::new(DashMap::new()),
+        namespaces,
+        analyzed.concrete_interner.clone(),
+    );
     scheduler.spawn(1, vec![]).unwrap();
     let traps = scheduler.tick(SchedulerOption::default());
     assert_eq!(traps.len(), 1);
@@ -1619,7 +1671,7 @@ fn test_trap_string_index_out_of_bounds() {
     ));
 }
 
-/// UnwrapSome(None) → UnwrapNone 트랩
+/// UnwrapSome(None) raises an UnwrapNone trap.
 #[test]
 fn test_trap_unwrap_none() {
     let mut interner = GenericTypeInterner::new();
@@ -1659,14 +1711,19 @@ fn test_trap_unwrap_none() {
     });
     let functions: Vec<_> = analyzed.functions.iter().cloned().collect();
     let namespaces: Arc<[Namespace]> = Arc::from(vec![]);
-    let mut scheduler = Scheduler::new(functions, Arc::new(DashMap::new()), namespaces);
+    let mut scheduler = Scheduler::new(
+        functions,
+        Arc::new(DashMap::new()),
+        namespaces,
+        analyzed.concrete_interner.clone(),
+    );
     scheduler.spawn(1, vec![]).unwrap();
     let traps = scheduler.tick(SchedulerOption::default());
     assert_eq!(traps.len(), 1);
     assert!(matches!(traps[0].1.reason, TrapReason::UnwrapNone));
 }
 
-/// UnwrapOk(Err) → UnwrapErrOnOk 트랩
+/// UnwrapOk(Err) raises an UnwrapErrOnOk trap.
 #[test]
 fn test_trap_unwrap_ok_on_err() {
     let mut interner = GenericTypeInterner::new();
@@ -1722,15 +1779,20 @@ fn test_trap_unwrap_ok_on_err() {
         )
     });
     let functions: Vec<_> = analyzed.functions.iter().cloned().collect();
-    let namespaces: Arc<[Namespace]> = Arc::from(vec![]); // "bad" 허용 안 됨
-    let mut scheduler = Scheduler::new(functions, Arc::new(DashMap::new()), namespaces);
+    let namespaces: Arc<[Namespace]> = Arc::from(vec![]); // "bad" is not allowed
+    let mut scheduler = Scheduler::new(
+        functions,
+        Arc::new(DashMap::new()),
+        namespaces,
+        analyzed.concrete_interner.clone(),
+    );
     scheduler.spawn(1, vec![]).unwrap();
     let traps = scheduler.tick(SchedulerOption::default());
     assert_eq!(traps.len(), 1);
     assert!(matches!(traps[0].1.reason, TrapReason::UnwrapErrOnOk));
 }
 
-/// UnwrapErr(Ok) → UnwrapOkOnErr 트랩
+/// UnwrapErr(Ok) raises an UnwrapOkOnErr trap.
 #[test]
 fn test_trap_unwrap_err_on_ok() {
     let mut interner = GenericTypeInterner::new();
@@ -1787,14 +1849,19 @@ fn test_trap_unwrap_err_on_ok() {
     });
     let functions: Vec<_> = analyzed.functions.iter().cloned().collect();
     let namespaces: Arc<[Namespace]> = Arc::from(vec![Namespace(Arc::from("ns"))]);
-    let mut scheduler = Scheduler::new(functions, Arc::new(DashMap::new()), namespaces);
+    let mut scheduler = Scheduler::new(
+        functions,
+        Arc::new(DashMap::new()),
+        namespaces,
+        analyzed.concrete_interner.clone(),
+    );
     scheduler.spawn(1, vec![]).unwrap();
     let traps = scheduler.tick(SchedulerOption::default());
     assert_eq!(traps.len(), 1);
     assert!(matches!(traps[0].1.reason, TrapReason::UnwrapOkOnErr));
 }
 
-/// VectorPop on empty vector → IndexOutOfBounds 트랩
+/// VectorPop on an empty vector raises an IndexOutOfBounds trap.
 #[test]
 fn test_trap_vector_pop_empty() {
     let mut interner = GenericTypeInterner::new();
@@ -1829,7 +1896,12 @@ fn test_trap_vector_pop_empty() {
     });
     let functions: Vec<_> = analyzed.functions.iter().cloned().collect();
     let namespaces: Arc<[Namespace]> = Arc::from(vec![]);
-    let mut scheduler = Scheduler::new(functions, Arc::new(DashMap::new()), namespaces);
+    let mut scheduler = Scheduler::new(
+        functions,
+        Arc::new(DashMap::new()),
+        namespaces,
+        analyzed.concrete_interner.clone(),
+    );
     scheduler.spawn(1, vec![]).unwrap();
     let traps = scheduler.tick(SchedulerOption::default());
     assert_eq!(traps.len(), 1);
@@ -1839,17 +1911,17 @@ fn test_trap_vector_pop_empty() {
     ));
 }
 
-/// 미초기화 슬롯 읽기 → UninitializedSlotTrap
+/// CFG verification rejects a slot that is initialized on only one branch.
 #[test]
 fn test_trap_uninitialized_slot() {
-    // ConditionalJump(false) → slot1 초기화 명령을 건너뜀 → AddInteger(slot1, slot2) → 트랩
+    // ConditionalJump(false) skips slot1 initialization; AddInteger(slot1, slot2) then traps.
     //
     //   0: Bind slot0=false
-    //   1: Bind slot2=0        (slot2 초기화 — false 분기에서도 사용)
-    //   2: Bind slot3=0        (타입 추론용 힌트: slot1은 Integer)
+    //   1: Bind slot2=0        (initializes slot2, which is also used in the false branch)
+    //   2: Bind slot3=0        (type inference hint: slot1 is Integer)
     //   3: ConditionalJump(slot0, true=4, false=5)
-    //   4: Bind slot1=5        ← true 분기만 실행 (건너뜀)
-    //   5: AddInteger(slot1, slot2) → slot3  ← slot1 미초기화
+    //   4: Bind slot1=5        <- executed only in the true branch (skipped)
+    //   5: AddInteger(slot1, slot2) -> slot3; slot1 is uninitialized
     let metadata = ExpressionFunctionMetadata {
         function_identifier: 1,
         slot_types: vec![],
@@ -1871,7 +1943,7 @@ fn test_trap_uninitialized_slot() {
             slot: 1,
             type_name: PrimitiveType::Integer,
             value: Literal::Integer(0),
-        }, // 2 (타입 힌트 — false 분기에서 건너뜀)
+        }, // 2 (type hint; skipped in the false branch)
         Instruction::ConditionalJump {
             condition: 0,
             true_target_position: 3,
@@ -1884,22 +1956,22 @@ fn test_trap_uninitialized_slot() {
             outputs: vec![3],
         }, // 4
     ]);
-    // 명령 순서 재설명:
+    // Explanation of the instruction order:
     //   0: Bind slot0=false
     //   1: Bind slot2=0
-    //   2: Bind slot1=0  (TypeInference가 slot1=Integer로 추론하는 힌트, false 분기에선 실행됨)
-    // → 위 구조로는 slot1이 항상 초기화됨. 힌트 Bind를 true 분기 뒤에 두어야 함.
+    //   2: Bind slot1=0  (a hint that lets TypeInference infer Integer for slot1; it runs in the false branch)
+    // -> This structure always initializes slot1. Move the hint Bind into the true branch to leave it uninitialized.
     //
-    // 올바른 구조:
+    // Correct structure:
     //   0: Bind slot0=false
     //   1: Bind slot2=0
     //   2: ConditionalJump(slot0, true=3, false=5)
-    //   3: Bind slot1=99   ← true 분기만 (건너뜀)
+    //   3: Bind slot1=99   <- true branch only (skipped)
     //   4: Jump(5)
-    //   5: AddInteger(slot1, slot2) → slot3  ← slot1 미초기화
+    //   5: AddInteger(slot1, slot2) -> slot3; slot1 is uninitialized
     //
-    // TypeInference는 Bind slot1=99를 보고 slot1=Integer로 추론하므로 analyze 성공.
-    // 런타임에서는 false 분기로 명령3을 건너뛰어 slot1이 Uninitialized 상태.
+    // TypeInference sees Bind slot1=99 and infers Integer for slot1, so analysis succeeds.
+    // At runtime, the false branch skips instruction 3, leaving slot1 uninitialized.
     let meta2 = ExpressionFunctionMetadata {
         function_identifier: 1,
         slot_types: vec![],
@@ -1926,8 +1998,8 @@ fn test_trap_uninitialized_slot() {
             slot: 1,
             type_name: PrimitiveType::Integer,
             value: Literal::Integer(99),
-        }, // 3 (건너뜀)
-        Instruction::Jump { target_position: 5 }, // 4 (건너뜀)
+        }, // 3 (skipped)
+        Instruction::Jump { target_position: 5 }, // 4 (skipped)
         Instruction::Call {
             function_name: Functions::AddInteger,
             generic_arguments: Box::new([]),
@@ -1936,25 +2008,70 @@ fn test_trap_uninitialized_slot() {
         }, // 5
     ]);
     let program = vec![(meta2, instrs2)];
-    let analyzed = analyze(&program, GenericTypeInterner::new()).unwrap_or_else(|error| {
-        panic!(
-            "analyze failed: {:?} {:?}",
-            error.inference_errors, error.contract_errors
-        )
-    });
+    let failure = analyze(&program, GenericTypeInterner::new()).unwrap_err();
+    assert!(failure.contract_errors.iter().any(|error| matches!(
+        error,
+        super::verifier::contract_verifier::VerifyError::UnboundSlot { slot: 1, .. }
+    )));
+}
+
+#[test]
+fn runtime_rejects_wrong_external_input_count_and_type() {
+    let metadata = ExpressionFunctionMetadata {
+        function_identifier: 99,
+        slot_types: vec![integer_expression()],
+        input_types: vec![integer_expression()],
+        output_types: vec![],
+    };
+    let analyzed = analyze(&[(metadata, Arc::from([]))], GenericTypeInterner::new()).unwrap();
     let functions: Vec<_> = analyzed.functions.iter().cloned().collect();
-    let namespaces: Arc<[Namespace]> = Arc::from(vec![]);
-    let mut scheduler = Scheduler::new(functions, Arc::new(DashMap::new()), namespaces);
-    scheduler.spawn(1, vec![]).unwrap();
+    let mut scheduler = Scheduler::new(
+        functions,
+        Arc::new(DashMap::new()),
+        Arc::from([]),
+        analyzed.concrete_interner.clone(),
+    );
+    scheduler
+        .spawn(99, vec![Arc::new(RuntimeValue::String(Arc::from("wrong")))])
+        .unwrap();
     let traps = scheduler.tick(SchedulerOption::default());
-    assert_eq!(traps.len(), 1);
     assert!(matches!(
         traps[0].1.reason,
-        TrapReason::UninitializedSlotTrap { slot: 1 }
+        TrapReason::InputTypeMismatch { index: 0, .. }
+    ));
+
+    let analyzed = analyze(
+        &[(
+            ExpressionFunctionMetadata {
+                function_identifier: 99,
+                slot_types: vec![integer_expression()],
+                input_types: vec![integer_expression()],
+                output_types: vec![],
+            },
+            Arc::from([]),
+        )],
+        GenericTypeInterner::new(),
+    )
+    .unwrap();
+    let functions: Vec<_> = analyzed.functions.iter().cloned().collect();
+    let mut scheduler = Scheduler::new(
+        functions,
+        Arc::new(DashMap::new()),
+        Arc::from([]),
+        analyzed.concrete_interner.clone(),
+    );
+    scheduler.spawn(99, vec![]).unwrap();
+    let traps = scheduler.tick(SchedulerOption::default());
+    assert!(matches!(
+        traps[0].1.reason,
+        TrapReason::InputArgumentCountMismatch {
+            expected: 1,
+            found: 0
+        }
     ));
 }
 
-/// 자식 태스크 트랩 → 부모로 ChildTaskTrapped 전파
+/// A child task trap is propagated to the parent as ChildTaskTrapped.
 #[test]
 fn test_trap_child_propagates_to_parent() {
     let parent_metadata = ExpressionFunctionMetadata {
@@ -2010,7 +2127,12 @@ fn test_trap_child_propagates_to_parent() {
     });
     let functions: Vec<_> = analyzed.functions.iter().cloned().collect();
     let namespaces: Arc<[Namespace]> = Arc::from(vec![]);
-    let mut scheduler = Scheduler::new(functions, Arc::new(DashMap::new()), namespaces);
+    let mut scheduler = Scheduler::new(
+        functions,
+        Arc::new(DashMap::new()),
+        namespaces,
+        analyzed.concrete_interner.clone(),
+    );
     let parent_identifier = scheduler.spawn(1, vec![]).unwrap();
     let traps = scheduler.tick(SchedulerOption::default());
     assert_eq!(traps.len(), 2);
@@ -2022,7 +2144,7 @@ fn test_trap_child_propagates_to_parent() {
     ));
 }
 
-/// InstructionBudgetExceeded: 무한 Jump 루프를 스텝 제한으로 중단
+/// InstructionBudgetExceeded stops an infinite Jump loop at the instruction limit.
 #[test]
 fn test_trap_instruction_budget_exceeded() {
     let metadata = ExpressionFunctionMetadata {
@@ -2042,7 +2164,12 @@ fn test_trap_instruction_budget_exceeded() {
     });
     let functions: Vec<_> = analyzed.functions.iter().cloned().collect();
     let namespaces: Arc<[Namespace]> = Arc::from(vec![]);
-    let mut scheduler = Scheduler::new(functions, Arc::new(DashMap::new()), namespaces);
+    let mut scheduler = Scheduler::new(
+        functions,
+        Arc::new(DashMap::new()),
+        namespaces,
+        analyzed.concrete_interner.clone(),
+    );
     scheduler.spawn(1, vec![]).unwrap();
     let scheduler_option = SchedulerOption {
         maximum_instructions_per_run: Some(10),
@@ -2060,7 +2187,7 @@ fn test_trap_instruction_budget_exceeded() {
 }
 
 // =========================================================================
-// spawn_from_output — 태스크 연결
+// spawn_from_output: task wiring
 // =========================================================================
 #[test]
 fn test_special_spawn_from_output_chains_tasks() {
@@ -2131,7 +2258,12 @@ fn test_special_spawn_from_output_chains_tasks() {
 
     let functions: Vec<_> = analyzed.functions.iter().cloned().collect();
     let namespaces: Arc<[Namespace]> = Arc::from(vec![]);
-    let mut scheduler = Scheduler::new(functions, Arc::new(DashMap::new()), namespaces);
+    let mut scheduler = Scheduler::new(
+        functions,
+        Arc::new(DashMap::new()),
+        namespaces,
+        analyzed.concrete_interner.clone(),
+    );
     let parent_task_identifier = scheduler.spawn(1, vec![]).unwrap();
     assert!(scheduler.tick(SchedulerOption::default()).is_empty());
 
@@ -2141,7 +2273,410 @@ fn test_special_spawn_from_output_chains_tasks() {
     assert!(scheduler.tick(SchedulerOption::default()).is_empty());
 
     let slots = scheduler.read_slots(child_task_identifier).unwrap();
-    assert_eq!(*slots[1].integer(), 77);
+    assert_eq!(*slots[1].integer().unwrap(), 77);
 
     let _ = RuntimeTaskYield::Finished;
+}
+
+// -------------------------------------------------------------------------
+// Map: MapNew, MapInsert, MapUpdate, MapGet, MapRemove,
+//      MapLength, MapKeys, MapContainsKey
+// -------------------------------------------------------------------------
+#[test]
+fn test_functions_map_operations() {
+    let slots = run_single(
+        vec![],
+        vec![],
+        vec![],
+        vec![
+            Instruction::Call {
+                function_name: Functions::MapNew,
+                generic_arguments: Box::new([string_expression(), integer_expression()]),
+                inputs: vec![],
+                outputs: vec![0],
+            },
+            Instruction::Bind {
+                slot: 1,
+                type_name: PrimitiveType::String,
+                value: Literal::String("beta".into()),
+            },
+            Instruction::Bind {
+                slot: 2,
+                type_name: PrimitiveType::Integer,
+                value: Literal::Integer(20),
+            },
+            Instruction::Bind {
+                slot: 3,
+                type_name: PrimitiveType::String,
+                value: Literal::String("alpha".into()),
+            },
+            Instruction::Bind {
+                slot: 4,
+                type_name: PrimitiveType::Integer,
+                value: Literal::Integer(10),
+            },
+            Instruction::Call {
+                function_name: Functions::MapInsert,
+                generic_arguments: Box::new([]),
+                inputs: vec![0, 1, 2],
+                outputs: vec![5],
+            },
+            Instruction::Call {
+                function_name: Functions::MapInsert,
+                generic_arguments: Box::new([]),
+                inputs: vec![5, 3, 4],
+                outputs: vec![6],
+            },
+            // Check lengths: slot 0 (initial map) = 0; slot 6 (after two inserts) = 2.
+            Instruction::Call {
+                function_name: Functions::MapLength,
+                generic_arguments: Box::new([]),
+                inputs: vec![0],
+                outputs: vec![7],
+            },
+            Instruction::Call {
+                function_name: Functions::MapLength,
+                generic_arguments: Box::new([]),
+                inputs: vec![6],
+                outputs: vec![8],
+            },
+            // Look up keys: ["alpha", "beta"] (deterministic sort order).
+            Instruction::Call {
+                function_name: Functions::MapKeys,
+                generic_arguments: Box::new([]),
+                inputs: vec![6],
+                outputs: vec![9],
+            },
+            // Update an existing key ("alpha" -> 99).
+            Instruction::Bind {
+                slot: 10,
+                type_name: PrimitiveType::Integer,
+                value: Literal::Integer(99),
+            },
+            Instruction::Call {
+                function_name: Functions::MapUpdate,
+                generic_arguments: Box::new([]),
+                inputs: vec![6, 3, 10],
+                outputs: vec![11, 12],
+            },
+            // Update a missing key ("gamma" -> 99): the map is unchanged and old = None.
+            Instruction::Bind {
+                slot: 13,
+                type_name: PrimitiveType::String,
+                value: Literal::String("gamma".into()),
+            },
+            Instruction::Call {
+                function_name: Functions::MapUpdate,
+                generic_arguments: Box::new([]),
+                inputs: vec![11, 13, 10],
+                outputs: vec![14, 15],
+            },
+            // Get, ContainsKey
+            Instruction::Call {
+                function_name: Functions::MapGet,
+                generic_arguments: Box::new([]),
+                inputs: vec![14, 3],
+                outputs: vec![16],
+            },
+            Instruction::Call {
+                function_name: Functions::MapContainsKey,
+                generic_arguments: Box::new([]),
+                inputs: vec![14, 3],
+                outputs: vec![17],
+            },
+            Instruction::Call {
+                function_name: Functions::MapContainsKey,
+                generic_arguments: Box::new([]),
+                inputs: vec![14, 13],
+                outputs: vec![18],
+            },
+            // Remove ("alpha")
+            Instruction::Call {
+                function_name: Functions::MapRemove,
+                generic_arguments: Box::new([]),
+                inputs: vec![14, 3],
+                outputs: vec![19, 20],
+            },
+            Instruction::Call {
+                function_name: Functions::MapLength,
+                generic_arguments: Box::new([]),
+                inputs: vec![19],
+                outputs: vec![21],
+            },
+        ],
+        vec![],
+        GenericTypeInterner::new(),
+        vec![],
+    );
+
+    assert_eq!(*slots[7].integer().unwrap(), 0);
+    assert_eq!(*slots[8].integer().unwrap(), 2);
+
+    // Check BTreeMap order: "alpha" < "beta".
+    let key_strings: Vec<String> = slots[9]
+        .vector()
+        .unwrap()
+        .iter()
+        .map(|item| item.string().unwrap().to_string())
+        .collect();
+    assert_eq!(key_strings, vec!["alpha".to_string(), "beta".to_string()]);
+
+    assert_eq!(
+        *slots[12]
+            .option()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .integer()
+            .unwrap(),
+        10
+    );
+    assert!(slots[15].option().unwrap().is_none());
+    assert_eq!(
+        *slots[16]
+            .option()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .integer()
+            .unwrap(),
+        99
+    );
+    assert!(*slots[17].boolean().unwrap());
+    assert!(!*slots[18].boolean().unwrap());
+
+    assert_eq!(
+        *slots[20]
+            .option()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .integer()
+            .unwrap(),
+        99
+    );
+    assert_eq!(*slots[21].integer().unwrap(), 1);
+    assert_eq!(
+        *slots[19]
+            .map()
+            .unwrap()
+            .get(&MapKey(Arc::new(RuntimeValue::String(Arc::from("beta")))))
+            .unwrap()
+            .integer()
+            .unwrap(),
+        20
+    );
+    // Check persistence: slot 6 still contains "alpha": 10.
+    assert_eq!(
+        *slots[6]
+            .map()
+            .unwrap()
+            .get(&MapKey(Arc::new(RuntimeValue::String(Arc::from("alpha")))))
+            .unwrap()
+            .integer()
+            .unwrap(),
+        10
+    );
+}
+
+// -------------------------------------------------------------------------
+// Tuple: TupleNew, TupleLength, TupleSet, TupleGet, TupleRemove, TupleIsFilled
+// -------------------------------------------------------------------------
+#[test]
+fn test_functions_tuple_operations() {
+    let mut interner = GenericTypeInterner::new();
+    let tuple_type = tuple_expression(
+        vec![
+            integer_expression(),
+            string_expression(),
+            boolean_expression(),
+        ],
+        &mut interner,
+    );
+
+    let slots = run_single(
+        vec![],
+        vec![],
+        vec![],
+        vec![
+            Instruction::Call {
+                function_name: Functions::TupleNew,
+                generic_arguments: Box::new([tuple_type]),
+                inputs: vec![],
+                outputs: vec![0],
+            },
+            // The tuple has length 3; index 0 is initially empty.
+            Instruction::Call {
+                function_name: Functions::TupleLength,
+                generic_arguments: Box::new([]),
+                inputs: vec![0],
+                outputs: vec![1],
+            },
+            Instruction::Call {
+                function_name: Functions::TupleIsFilled,
+                generic_arguments: Box::new([]),
+                inputs: vec![0, 0],
+                outputs: vec![2],
+            },
+            Instruction::Bind {
+                slot: 3,
+                type_name: PrimitiveType::Integer,
+                value: Literal::Integer(42),
+            },
+            Instruction::Bind {
+                slot: 4,
+                type_name: PrimitiveType::String,
+                value: Literal::String("hello".into()),
+            },
+            Instruction::Bind {
+                slot: 5,
+                type_name: PrimitiveType::Boolean,
+                value: Literal::Boolean(true),
+            },
+            // Insert values at indices 0, 1, and 2 (slot numbers 0, 1, and 2 encode the tuple indices).
+            Instruction::Call {
+                function_name: Functions::TupleSet,
+                generic_arguments: Box::new([]),
+                inputs: vec![0, 0, 3],
+                outputs: vec![6],
+            },
+            Instruction::Call {
+                function_name: Functions::TupleSet,
+                generic_arguments: Box::new([]),
+                inputs: vec![6, 1, 4],
+                outputs: vec![6],
+            },
+            Instruction::Call {
+                function_name: Functions::TupleSet,
+                generic_arguments: Box::new([]),
+                inputs: vec![6, 2, 5],
+                outputs: vec![6],
+            },
+            Instruction::Call {
+                function_name: Functions::TupleIsFilled,
+                generic_arguments: Box::new([]),
+                inputs: vec![6, 1],
+                outputs: vec![7],
+            },
+            Instruction::Call {
+                function_name: Functions::TupleGet,
+                generic_arguments: Box::new([]),
+                inputs: vec![6, 0],
+                outputs: vec![8],
+            },
+            Instruction::Call {
+                function_name: Functions::TupleGet,
+                generic_arguments: Box::new([]),
+                inputs: vec![6, 1],
+                outputs: vec![9],
+            },
+            Instruction::Call {
+                function_name: Functions::TupleGet,
+                generic_arguments: Box::new([]),
+                inputs: vec![6, 2],
+                outputs: vec![10],
+            },
+            // Replace and then remove the value at index 1.
+            Instruction::Bind {
+                slot: 11,
+                type_name: PrimitiveType::String,
+                value: Literal::String("world".into()),
+            },
+            Instruction::Call {
+                function_name: Functions::TupleSet,
+                generic_arguments: Box::new([]),
+                inputs: vec![6, 1, 11],
+                outputs: vec![6],
+            },
+            Instruction::Call {
+                function_name: Functions::TupleRemove,
+                generic_arguments: Box::new([]),
+                inputs: vec![6, 1],
+                outputs: vec![12, 13],
+            },
+            Instruction::Call {
+                function_name: Functions::TupleIsFilled,
+                generic_arguments: Box::new([]),
+                inputs: vec![12, 1],
+                outputs: vec![14],
+            },
+        ],
+        vec![],
+        interner,
+        vec![],
+    );
+
+    assert_eq!(*slots[1].integer().unwrap(), 3);
+    assert!(!*slots[2].boolean().unwrap());
+    assert!(*slots[7].boolean().unwrap());
+    assert_eq!(*slots[8].integer().unwrap(), 42);
+    assert_eq!(slots[9].string().unwrap().as_ref(), "hello");
+    assert!(*slots[10].boolean().unwrap());
+    assert_eq!(
+        slots[13]
+            .option()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .string()
+            .unwrap()
+            .as_ref(),
+        "world"
+    );
+    assert!(!*slots[14].boolean().unwrap());
+    // Check persistence: slot 0 remains the original empty tuple.
+    assert!(slots[0].tuple().unwrap().iter().all(Option::is_none));
+}
+
+/// Reading an empty Tuple element with TupleGet raises an UninitializedTupleElement trap.
+#[test]
+fn test_trap_tuple_get_uninitialized_element() {
+    let mut interner = GenericTypeInterner::new();
+    let tuple_type = tuple_expression(
+        vec![integer_expression(), string_expression()],
+        &mut interner,
+    );
+
+    let metadata = ExpressionFunctionMetadata {
+        function_identifier: 1,
+        slot_types: vec![tuple_type.clone(), string_expression()],
+        input_types: vec![],
+        output_types: vec![],
+    };
+    let instructions: Arc<[ExpressionInstruction]> = Arc::from(vec![
+        Instruction::Call {
+            function_name: Functions::TupleNew,
+            generic_arguments: Box::new([tuple_type]),
+            inputs: vec![],
+            outputs: vec![0],
+        },
+        Instruction::Call {
+            function_name: Functions::TupleGet,
+            generic_arguments: Box::new([]),
+            inputs: vec![0, 1],
+            outputs: vec![1],
+        },
+    ]);
+    let analyzed = analyze(&[(metadata, instructions)], interner).unwrap_or_else(|error| {
+        panic!(
+            "analyze failed: {:?} {:?}",
+            error.inference_errors, error.contract_errors
+        )
+    });
+
+    let functions: Vec<_> = analyzed.functions.iter().cloned().collect();
+    let mut scheduler = Scheduler::new(
+        functions,
+        Arc::new(DashMap::new()),
+        Arc::from(vec![]),
+        analyzed.concrete_interner.clone(),
+    );
+    scheduler.spawn(1, vec![]).unwrap();
+    let traps = scheduler.tick(SchedulerOption::default());
+
+    assert_eq!(traps.len(), 1);
+    assert!(matches!(
+        traps[0].1.reason,
+        TrapReason::UninitializedTupleElement { index: 1 }
+    ));
 }

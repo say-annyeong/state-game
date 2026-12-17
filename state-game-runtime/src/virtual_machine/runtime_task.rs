@@ -11,17 +11,17 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use dashmap::DashMap;
 
 use state_game_core::{Identifier, Namespace};
-
+use crate::virtual_machine::types::RuntimeValueTypeMismatch;
 use super::{
     event::{
         RuntimeTaskEvent, RuntimeTaskEventKind, RuntimeTaskLog, RuntimeTaskLogLevel,
-        RuntimeTaskTrap, RuntimeTaskYield, StateChange, TrapReason,
+        RuntimeTaskTrap, RuntimeTaskYield, StateChange, TrapReason, VerifierBug,
     },
     instruction::{
         ConcreteInstruction, FUNCTION_REGISTRY, FunctionIdentifier, Functions, Instruction,
         Literal, RuntimeTaskIdentifier, SPECIAL_FUNCTIONS_REGISTRY, Slot, SpecialFunctions,
     },
-    types::{PrimitiveType, RuntimeValue},
+    types::{ConcreteType, ConcreteTypeInterner, PrimitiveType, RuntimeValue},
 };
 
 /// Single-step outcome produced internally by [`RuntimeTask::execute`].
@@ -47,14 +47,88 @@ enum ExecutionResult {
     },
 }
 
+fn runtime_value_kind(value: &RuntimeValue) -> &'static str {
+    match value {
+        RuntimeValue::Uninitialized => "Uninitialized",
+        RuntimeValue::Unit => "Unit",
+        RuntimeValue::Integer(_) => "Integer",
+        RuntimeValue::Float(_) => "Float",
+        RuntimeValue::Boolean(_) => "Boolean",
+        RuntimeValue::Character(_) => "Character",
+        RuntimeValue::String(_) => "String",
+        RuntimeValue::Vector(_) => "Vector",
+        RuntimeValue::Option(_) => "Option",
+        RuntimeValue::Result(_) => "Result",
+        RuntimeValue::Map(_) => "Map",
+        RuntimeValue::Tuple(_) => "Tuple",
+    }
+}
+
+fn runtime_value_matches_type(
+    value: &RuntimeValue,
+    expected: &ConcreteType,
+    interner: &ConcreteTypeInterner,
+) -> bool {
+    match (value, expected) {
+        (RuntimeValue::Unit, ConcreteType::Primitive(PrimitiveType::Unit))
+        | (RuntimeValue::Integer(_), ConcreteType::Primitive(PrimitiveType::Integer))
+        | (RuntimeValue::Float(_), ConcreteType::Primitive(PrimitiveType::Float))
+        | (RuntimeValue::Boolean(_), ConcreteType::Primitive(PrimitiveType::Boolean))
+        | (RuntimeValue::Character(_), ConcreteType::Primitive(PrimitiveType::Character))
+        | (RuntimeValue::String(_), ConcreteType::Primitive(PrimitiveType::String)) => true,
+        (RuntimeValue::Vector(values), ConcreteType::Vector(inner)) => {
+            interner.get(*inner).is_some_and(|inner| {
+                values
+                    .iter()
+                    .all(|value| runtime_value_matches_type(value.as_ref(), inner, interner))
+            })
+        }
+        (RuntimeValue::Option(value), ConcreteType::Option(inner)) => match value {
+            None => interner.get(*inner).is_some(),
+            Some(value) => interner
+                .get(*inner)
+                .is_some_and(|inner| runtime_value_matches_type(value, inner, interner)),
+        },
+        (RuntimeValue::Result(value), ConcreteType::Result { ok, error }) => match value {
+            Ok(value) => interner
+                .get(*ok)
+                .is_some_and(|inner| runtime_value_matches_type(value, inner, interner)),
+            Err(value) => interner
+                .get(*error)
+                .is_some_and(|inner| runtime_value_matches_type(value, inner, interner)),
+        },
+        (RuntimeValue::Map(values), ConcreteType::Map { key, value }) => {
+            let (Some(key_type), Some(value_type)) = (interner.get(*key), interner.get(*value))
+            else {
+                return false;
+            };
+            values.iter().all(|(map_key, map_value)| {
+                runtime_value_matches_type(&map_key.0, key_type, interner)
+                    && runtime_value_matches_type(map_value, value_type, interner)
+            })
+        }
+        (RuntimeValue::Tuple(values), ConcreteType::Tuple(elements)) => {
+            values.len() == elements.len()
+                && values.iter().zip(elements).all(|(value, identifier)| {
+                    value.as_ref().map_or(true, |value| {
+                        interner.get(*identifier).is_some_and(|element| {
+                            runtime_value_matches_type(value, element, interner)
+                        })
+                    })
+                })
+        }
+        _ => false,
+    }
+}
+
 /// A `RuntimeTask` represents a single execution context.
 ///
 /// Every instance shares the same execution engine, but owns its own
 /// instruction stream, slot array, input/output slots, and instruction pointer.
 ///
 /// # Contract
-/// - Reading a slot checks bounds (`TrapReason::VerifierBug`) and rejects
-///   `RuntimeValue::Uninitialized` (`TrapReason::UninitializedSlotTrap`).
+/// - Reading a local slot checks bounds and treats `RuntimeValue::Uninitialized`
+///   as a `VerifierBug`, because CFG verification guarantees definite initialization.
 /// - Writing a slot overwrites in-place (preserving slot indices) and emits a
 ///   [`StateChange`] event.
 /// - `WriteGlobalMemory` only permits writes to namespaces listed in
@@ -84,6 +158,9 @@ pub struct RuntimeTask {
     pub slots: Vec<Arc<RuntimeValue>>,
     pub global_memory: Arc<DashMap<(Namespace, Identifier), RuntimeValue>>,
     pub modification_namespace_list: Arc<[Namespace]>,
+    expected_input_types: Vec<ConcreteType>,
+    concrete_interner: ConcreteTypeInterner,
+    has_input_contract: bool,
 }
 
 impl RuntimeTask {
@@ -130,7 +207,30 @@ impl RuntimeTask {
             modification_namespace_list,
             input_slots: Vec::new(),
             output_slots: Vec::new(),
+            expected_input_types: Vec::new(),
+            concrete_interner: ConcreteTypeInterner::new(),
+            has_input_contract: false,
         }
+    }
+
+    pub(crate) fn set_input_contract(
+        &mut self,
+        input_types: Vec<ConcreteType>,
+        concrete_interner: ConcreteTypeInterner,
+    ) {
+        self.expected_input_types = input_types;
+        self.concrete_interner = concrete_interner;
+        self.has_input_contract = true;
+    }
+
+    pub(crate) fn value_type_mismatch(
+        &self,
+        mismatch: RuntimeValueTypeMismatch,
+    ) -> RuntimeTaskTrap {
+        self.trap(TrapReason::RuntimeValueTypeMismatch {
+            expected: mismatch.expected,
+            found: mismatch.found,
+        })
     }
 
     /// Clones shared runtime environment handles (`logger_sender`, `global_memory`,
@@ -167,6 +267,9 @@ impl RuntimeTask {
             modification_namespace_list: self.modification_namespace_list.clone(),
             input_slots,
             output_slots: Vec::new(),
+            expected_input_types: Vec::new(),
+            concrete_interner: ConcreteTypeInterner::new(),
+            has_input_contract: false,
         }
     }
 
@@ -202,17 +305,21 @@ impl RuntimeTask {
         format!("slot_{slot}")
     }
 
-    /// Reads `slot`, returning `TrapReason::VerifierBug` if out of bounds or
-    /// `TrapReason::UninitializedSlotTrap` if still [`RuntimeValue::Uninitialized`].
-    fn read(&self, slot: Slot) -> Result<Arc<RuntimeValue>, RuntimeTaskTrap> {
-        let value = self
-            .slots
-            .get(slot as usize)
-            .cloned()
-            .ok_or_else(|| self.trap(TrapReason::VerifierBug("Unbound Slot".to_string())))?;
+    /// Reads `slot`, treating out-of-bounds and uninitialized local slots as verifier bugs.
+    pub(crate) fn read(&self, slot: Slot) -> Result<Arc<RuntimeValue>, RuntimeTaskTrap> {
+        let value = self.slots.get(slot as usize).cloned().ok_or_else(|| {
+            self.trap(TrapReason::VerifierBug(VerifierBug::SlotOutOfBounds {
+                slot,
+                slot_count: self.slots.len(),
+            }))
+        })?;
 
         if matches!(&*value, RuntimeValue::Uninitialized) {
-            return Err(self.trap(TrapReason::UninitializedSlotTrap { slot }));
+            return Err(
+                self.trap(TrapReason::VerifierBug(VerifierBug::UninitializedSlot {
+                    slot,
+                })),
+            );
         }
 
         Ok(value)
@@ -222,8 +329,14 @@ impl RuntimeTask {
     fn write(&mut self, slot: Slot, value: Arc<RuntimeValue>) -> Result<(), RuntimeTaskTrap> {
         let index = slot as usize;
 
+        let slot_count = self.slots.len();
         let Some(old) = self.slots.get_mut(index) else {
-            return Err(self.trap(TrapReason::VerifierBug("Slot Out of Bounds".to_string())));
+            return Err(
+                self.trap(TrapReason::VerifierBug(VerifierBug::SlotOutOfBounds {
+                    slot,
+                    slot_count,
+                })),
+            );
         };
 
         let old_value = Some(old.clone());
@@ -260,6 +373,35 @@ impl RuntimeTask {
         deadline: Option<Instant>,
     ) -> Result<RuntimeTaskYield, RuntimeTaskTrap> {
         self.log(RuntimeTaskLogLevel::Info, "Virtual Machine Resume");
+
+        if self.has_input_contract {
+            if self.input_slots.len() != self.expected_input_types.len() {
+                let trap = self.trap(TrapReason::InputArgumentCountMismatch {
+                    expected: self.expected_input_types.len(),
+                    found: self.input_slots.len(),
+                });
+                self.event_emit(RuntimeTaskEventKind::Trap(trap.clone()));
+                self.event_emit(RuntimeTaskEventKind::ExecutionFinished);
+                return Err(trap);
+            }
+            for (index, (value, expected)) in self
+                .input_slots
+                .iter()
+                .zip(&self.expected_input_types)
+                .enumerate()
+            {
+                if !runtime_value_matches_type(value, expected, &self.concrete_interner) {
+                    let trap = self.trap(TrapReason::InputTypeMismatch {
+                        index,
+                        expected: expected.clone(),
+                        found: runtime_value_kind(value),
+                    });
+                    self.event_emit(RuntimeTaskEventKind::Trap(trap.clone()));
+                    self.event_emit(RuntimeTaskEventKind::ExecutionFinished);
+                    return Err(trap);
+                }
+            }
+        }
 
         let mut executed_steps: u64 = 0;
 
@@ -398,7 +540,9 @@ impl RuntimeTask {
                     ),
                 );
                 let parsed_value = parse_literal(type_name, value).ok_or_else(|| {
-                    self.trap(TrapReason::VerifierBug("Type Mismatch".to_string()))
+                    self.trap(TrapReason::VerifierBug(VerifierBug::InvalidLiteral {
+                        expected: *type_name,
+                    }))
                 })?;
                 self.write(*slot, Arc::new(parsed_value))?;
                 Ok(ExecutionResult::Advance)
@@ -406,9 +550,9 @@ impl RuntimeTask {
 
             Instruction::Call {
                 function_name,
+                generic_arguments,
                 inputs,
                 outputs,
-                ..
             } => {
                 self.log(
                     RuntimeTaskLogLevel::Info,
@@ -417,13 +561,60 @@ impl RuntimeTask {
                         self.virtual_machine_identifier, function_name
                     ),
                 );
-                let arguments = inputs
+                let results = self.dispatch(*function_name, inputs)?;
+                self.write_outputs(outputs, results)?;
+                Ok(ExecutionResult::Advance)
+            }
+
+            Instruction::SpecialCall {
+                function_name,
+                inputs,
+                outputs,
+                ..
+            } => {
+                let results = self.special_dispatch(*function_name, inputs)?;
+                self.write_outputs(outputs, results)?;
+                Ok(ExecutionResult::Advance)
+            }
+
+            Instruction::DefinedCall {
+                function_identifier,
+                inputs,
+                outputs,
+                ..
+            } => {
+                let resolved_inputs = inputs
                     .iter()
                     .map(|slot| self.read(*slot))
                     .collect::<Result<Vec<_>, _>>()?;
-                let results = self.dispatch(*function_name, &arguments)?;
-                self.write_outputs(outputs, results)?;
-                Ok(ExecutionResult::Advance)
+
+                Ok(ExecutionResult::YieldCall {
+                    function_identifier: *function_identifier,
+                    inputs: resolved_inputs,
+                    destination_slots: outputs.clone(),
+                })
+            }
+
+            Instruction::ReturnDefinedCall {
+                function_identifier,
+                outputs,
+            } => {
+                // Preserve values written earlier via `WriteOutputSlot` when
+                // `ReturnDefinedCall` uses an empty `outputs` list for early return.
+                let outputs = if outputs.is_empty() && !self.output_slots.is_empty() {
+                    self.output_slots.clone()
+                } else {
+                    let resolved = outputs
+                        .iter()
+                        .map(|slot| self.read(*slot))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    self.output_slots = resolved.clone();
+                    resolved
+                };
+                Ok(ExecutionResult::ReturnDefinedCall {
+                    function_identifier: *function_identifier,
+                    outputs,
+                })
             }
 
             Instruction::Jump { target_position } => {
@@ -446,7 +637,9 @@ impl RuntimeTask {
                 let boolean_value = match &*condition_value {
                     RuntimeValue::Boolean(b) => *b,
                     _ => {
-                        return Err(self.trap(TrapReason::VerifierBug("Type Mismatch".to_string())));
+                        return Err(
+                            self.trap(TrapReason::VerifierBug(VerifierBug::NonBooleanCondition))
+                        );
                     }
                 };
                 self.log(
@@ -478,60 +671,6 @@ impl RuntimeTask {
                     *false_target_position
                 }))
             }
-
-            Instruction::SpecialCall {
-                function_name,
-                inputs,
-                outputs,
-                ..
-            } => {
-                let arguments = inputs
-                    .iter()
-                    .map(|slot| self.read(*slot))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let results = self.special_dispatch(*function_name, &arguments)?;
-                self.write_outputs(outputs, results)?;
-                Ok(ExecutionResult::Advance)
-            }
-
-            Instruction::DefinedCall {
-                function_identifier,
-                inputs,
-                outputs,
-                ..
-            } => {
-                let resolved_inputs = inputs
-                    .iter()
-                    .map(|slot| self.read(*slot))
-                    .collect::<Result<Vec<_>, _>>()?;
-
-                Ok(ExecutionResult::YieldCall {
-                    function_identifier: *function_identifier,
-                    inputs: resolved_inputs,
-                    destination_slots: outputs.clone(),
-                })
-            }
-            Instruction::ReturnDefinedCall {
-                function_identifier,
-                outputs,
-            } => {
-                // Preserve values written earlier via `WriteOutputSlot` when
-                // `ReturnDefinedCall` uses an empty `outputs` list for early return.
-                let outputs = if outputs.is_empty() && !self.output_slots.is_empty() {
-                    self.output_slots.clone()
-                } else {
-                    let resolved = outputs
-                        .iter()
-                        .map(|slot| self.read(*slot))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    self.output_slots = resolved.clone();
-                    resolved
-                };
-                Ok(ExecutionResult::ReturnDefinedCall {
-                    function_identifier: *function_identifier,
-                    outputs,
-                })
-            }
         }
     }
 
@@ -541,7 +680,12 @@ impl RuntimeTask {
         values: Vec<Arc<RuntimeValue>>,
     ) -> Result<(), RuntimeTaskTrap> {
         if output_slots.len() != values.len() {
-            return Err(self.trap(TrapReason::VerifierBug("Output count Mismatch".to_string())));
+            return Err(
+                self.trap(TrapReason::VerifierBug(VerifierBug::OutputCountMismatch {
+                    expected: output_slots.len(),
+                    found: values.len(),
+                })),
+            );
         }
         for (slot, value) in output_slots.iter().zip(values) {
             self.write(*slot, value)?;
@@ -553,11 +697,14 @@ impl RuntimeTask {
     fn dispatch(
         &mut self,
         function: Functions,
-        arguments: &[Arc<RuntimeValue>],
+        arguments: &[Slot],
     ) -> Result<Vec<Arc<RuntimeValue>>, RuntimeTaskTrap> {
         let Some(entry) = FUNCTION_REGISTRY.entries.get(function as usize) else {
             return Err(self.trap(TrapReason::VerifierBug(
-                "Function registry index out of bounds".to_string(),
+                VerifierBug::FunctionRegistryIndexOutOfBounds {
+                    index: function as usize,
+                    length: FUNCTION_REGISTRY.entries.len(),
+                },
             )));
         };
         (entry.function)(self, arguments)
@@ -573,14 +720,17 @@ impl RuntimeTask {
     fn special_dispatch(
         &mut self,
         special_functions: SpecialFunctions,
-        arguments: &[Arc<RuntimeValue>],
+        arguments: &[Slot],
     ) -> Result<Vec<Arc<RuntimeValue>>, RuntimeTaskTrap> {
         let Some(entry) = SPECIAL_FUNCTIONS_REGISTRY
             .entries
             .get(special_functions as usize)
         else {
             return Err(self.trap(TrapReason::VerifierBug(
-                "Function registry index out of bounds".to_string(),
+                VerifierBug::FunctionRegistryIndexOutOfBounds {
+                    index: special_functions as usize,
+                    length: SPECIAL_FUNCTIONS_REGISTRY.entries.len(),
+                },
             )));
         };
         (entry.function)(self, arguments)
@@ -722,5 +872,35 @@ mod logger_tests {
                 level: RuntimeTaskLogLevel::Trace,
             }) if message.contains("Execute instruction at 0")
         )));
+    }
+
+    #[test]
+    fn runtime_value_accessor_mismatch_traps_instead_of_panicking() {
+        let (sender, _logger) = Logger::channel();
+        let instruction = VerifiedInstruction::from_verified(Instruction::Call {
+            function_name: Functions::AddInteger,
+            generic_arguments: Box::new([]),
+            inputs: vec![0, 1],
+            outputs: vec![2],
+        });
+        let mut task = RuntimeTask::new(
+            sender,
+            7,
+            Arc::from([instruction]),
+            Arc::new(DashMap::new()),
+            Arc::from([]),
+            3,
+        );
+        task.slots[0] = Arc::new(RuntimeValue::String(Arc::from("wrong")));
+        task.slots[1] = Arc::new(RuntimeValue::Integer(1));
+
+        let trap = task.run_until_yield().unwrap_err();
+        assert!(matches!(
+            trap.reason,
+            TrapReason::RuntimeValueTypeMismatch {
+                expected: "Integer",
+                found: "String"
+            }
+        ));
     }
 }
